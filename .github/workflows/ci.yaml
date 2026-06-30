@@ -44,7 +44,7 @@ jobs:
       - name: Cache CMake FetchContent
         uses: actions/cache@v6
         with:
-          path: ~/.cache/cmake-fetchcontent
+          path: .cmake-fetchcontent
           key: catch2-fetchcontent-${{ runner.os }}-py${{ matrix.python-version }}-v3.15.1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             catch2-fetchcontent-${{ runner.os }}-py${{ matrix.python-version }}-v3.15.1-
@@ -55,7 +55,7 @@ jobs:
           cmake -S . -B build/cpp-tests -G Ninja
           -DBUILD_TESTING=ON
           -DCMAKE_BUILD_TYPE=Release
-          -DFETCHCONTENT_BASE_DIR="$HOME/.cache/cmake-fetchcontent"
+          -DFETCHCONTENT_BASE_DIR=".cmake-fetchcontent"
           -Dpybind11_DIR="$(python -m pybind11 --cmakedir)"
 
       - name: Build C++ tests
