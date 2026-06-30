@@ -1,0 +1,76 @@
+[build-system]
+requires = [
+  "scikit-build-core>=0.10",
+  "pybind11>=2.13",
+  "setuptools-scm>=8",
+]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "awkwardh5"
+description = "Python bindings to libhdf5 using pybind11 and Awkward Array."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "BSD-3-Clause" }
+authors = [
+  { name = "awkwardh5 contributors" },
+]
+classifiers = [
+  "Development Status :: 1 - Planning",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: BSD License",
+  "Programming Language :: C++",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering",
+]
+dependencies = [
+  "awkward>=2",
+]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+test = [
+  "pytest>=9",
+]
+
+[tool.scikit-build]
+cmake.version = ">=3.26"
+build-dir = "build/{wheel_tag}"
+wheel.packages = ["src/awkwardh5"]
+metadata.version.provider = "scikit_build_core.metadata.setuptools_scm"
+
+[tool.scikit-build.cmake.define]
+BUILD_TESTING = "OFF"
+
+[tool.setuptools_scm]
+version_file = "src/awkwardh5/_version.py"
+fallback_version = "0.0.0"
+
+[tool.pytest]
+minversion = "9.0"
+testpaths = ["tests/python"]
+addopts = [
+  "--strict-config",
+  "--strict-markers",
+]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests/python"]
+
+[tool.ruff.lint]
+select = [
+  "E",
+  "F",
+  "I",
+  "UP",
+  "B",
+]
+
+[[tool.scikit-build.overrides]]
+if.state = "editable"
+build-dir = "build"
+editable.rebuild = true
