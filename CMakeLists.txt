@@ -44,7 +44,10 @@ if(BUILD_TESTING)
   target_compile_features(awkwardh5_cpp_tests PRIVATE cxx_std_17)
   target_link_libraries(awkwardh5_cpp_tests PRIVATE Catch2::Catch2WithMain)
 
-  list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
+  if(DEFINED catch2_SOURCE_DIR)
+    list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
+  endif()
+
   include(Catch)
   catch_discover_tests(awkwardh5_cpp_tests)
 endif()
