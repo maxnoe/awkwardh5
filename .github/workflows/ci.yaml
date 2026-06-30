@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "main"
+    tags:
+      - "**"
+  pull_request:
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install --yes libhdf5-dev ninja-build
+
+      - name: Install Python build dependencies
+        run: python -m pip install --upgrade build pybind11 pytest
+
+      - name: Build package
+        run: python -m build --wheel
+
+      - name: Install package
+        run: python -m pip install "$(ls dist/*.whl)[test]"
+
+      - name: Run Python tests
+        run: python -m pytest
+
+      - name: Configure C++ tests
+        run: >
+          cmake -S . -B build/cpp-tests -G Ninja
+          -DBUILD_TESTING=ON
+          -DCMAKE_BUILD_TYPE=Release
+          -Dpybind11_DIR="$(python -m pybind11 --cmakedir)"
+
+      - name: Build C++ tests
+        run: cmake --build build/cpp-tests --parallel
+
+      - name: Run C++ tests
+        run: ctest --test-dir build/cpp-tests --output-on-failure
