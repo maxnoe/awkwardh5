@@ -13,15 +13,16 @@ class H5Handle {
 public:
     H5Handle() = default;
 
-    explicit H5Handle(hid_t id) : id_(id) {
-        if (id_ < 0) {
+    explicit H5Handle(hid_t id) {
+        if (id < 0) {
             throw std::runtime_error("invalid HDF5 handle");
         }
 
-        if (H5Iget_type(id_) != ExpectedType) {
-            close_noexcept();
+        if (H5Iget_type(id) != ExpectedType) {
             throw std::runtime_error("HDF5 handle has unexpected object type");
         }
+
+        id_ = id;
     }
 
     ~H5Handle() {

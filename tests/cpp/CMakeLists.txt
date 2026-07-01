@@ -8,6 +8,7 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(Catch2)
 
 add_executable(awkwardh5_cpp_tests
+  test_h5handle.cpp
   test_h5type.cpp
   test_h5file.cpp
 )
