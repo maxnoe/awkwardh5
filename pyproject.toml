@@ -34,6 +34,13 @@ dynamic = ["version"]
 [project.optional-dependencies]
 test = [
   "pytest>=9",
+  "tables",
+]
+dev = [
+  "scikit-build-core>=0.10",
+  "pybind11>=2.13",
+  "setuptools-scm>=8",
+  "ninja",
 ]
 
 [tool.scikit-build]

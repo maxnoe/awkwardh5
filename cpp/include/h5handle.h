@@ -1,0 +1,92 @@
+#ifndef AWKWARDH5_H5HANDLE_H
+#define AWKWARDH5_H5HANDLE_H
+#include <H5Ipublic.h>
+#include <hdf5.h>
+
+#include <stdexcept>
+#include <utility>
+
+namespace awkwardh5 {
+
+template <H5I_type_t ExpectedType, herr_t (*CloseFn)(hid_t)>
+class H5Handle {
+public:
+    H5Handle() = default;
+
+    explicit H5Handle(hid_t id) : id_(id) {
+        if (id_ < 0) {
+            throw std::runtime_error("invalid HDF5 handle");
+        }
+
+        if (H5Iget_type(id_) != ExpectedType) {
+            close_noexcept();
+            throw std::runtime_error("HDF5 handle has unexpected object type");
+        }
+    }
+
+    ~H5Handle() {
+        close_noexcept();
+    }
+
+    H5Handle(const H5Handle&) = delete;
+    H5Handle& operator=(const H5Handle&) = delete;
+
+    H5Handle(H5Handle&& other) noexcept : id_(other.release()) {}
+
+    H5Handle& operator=(H5Handle&& other) noexcept {
+        if (this != &other) {
+            close_noexcept();
+            reset(other.release());
+        }
+        return *this;
+    }
+
+    hid_t get() const {
+        return id_;
+    }
+
+    explicit operator bool() const {
+        return id_ >= 0;
+    }
+
+    hid_t release() {
+        return std::exchange(id_, H5I_INVALID_HID);
+    }
+
+    void reset(hid_t new_id = H5I_INVALID_HID) {
+        close_noexcept();
+        id_ = new_id;
+    }
+
+    void close() {
+        if (id_ >= 0) {
+            hid_t old = std::exchange(id_, H5I_INVALID_HID);
+            if (CloseFn(old) < 0) {
+                throw std::runtime_error("Error closing file");
+            }
+        }
+    }
+
+private:
+    void close_noexcept() noexcept {
+        if (id_ >= 0) {
+            CloseFn(id_);
+            id_ = H5I_INVALID_HID;
+        }
+    }
+
+    hid_t id_ = H5I_INVALID_HID;
+};
+
+using H5FileHandle = H5Handle<H5I_FILE, H5Fclose>;
+using H5GroupHandle = H5Handle<H5I_GROUP, H5Gclose>;
+using H5DatatypeHandle = H5Handle<H5I_DATATYPE, H5Tclose>;
+using H5DataspaceHandle = H5Handle<H5I_DATASPACE, H5Sclose>;
+using H5DatasetHandle = H5Handle<H5I_DATASET, H5Dclose>;
+using H5AttributeHandle = H5Handle<H5I_ATTR, H5Aclose>;
+using H5PropertyClassHandle = H5Handle<H5I_GENPROP_CLS, H5Pclose_class>;
+using H5PropertyListHandle = H5Handle<H5I_GENPROP_LST, H5Pclose>;
+using H5ErrorStackHandle = H5Handle<H5I_ERROR_STACK, H5Eclose_stack>;
+
+}
+#endif // !AWKWARDH5_H5HANDLE_H
