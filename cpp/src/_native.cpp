@@ -1,4 +1,5 @@
 #include "awkwardh5/h5file.h"
+#include "_conversion.h"
 
 #include <hdf5.h>
 #include <pybind11/numpy.h>
@@ -6,8 +7,6 @@
 #include <pybind11/stl.h>
 #include <nlohmann/json.hpp>
 
-#include <climits>
-#include <cstdint>
 #include <string_view>
 
 namespace py = pybind11;
@@ -17,19 +16,13 @@ using h5_version_t = std::tuple<unsigned int, unsigned int, unsigned int>;
 
 
 namespace awkwardh5 {
+
+py::object read_dataset(const H5Dataset& dataset);
+
 namespace {
 
-py::str decode_string(std::string_view value) {
-    if (value.size() > static_cast<size_t>(PY_SSIZE_T_MAX)) {
-        throw std::overflow_error("HDF5 string is too large");
-    }
-    auto* decoded =
-        PyUnicode_DecodeUTF8(value.data(), static_cast<Py_ssize_t>(value.size()), "surrogateescape");
-    if (!decoded) {
-        throw py::error_already_set();
-    }
-    return py::reinterpret_steal<py::str>(decoded);
-}
+using detail::decode_string;
+using detail::unpad_string;
 
 py::list decode_names(const std::vector<std::string>& names) {
     py::list result;
@@ -160,17 +153,16 @@ void read_attribute_buffer(hid_t attribute, hid_t type, void* buffer) {
     }
 }
 
-template <typename T>
-py::object read_numeric_attribute(hid_t attribute, hid_t native_type, const AttributeSpace& space) {
-    space.check_buffer_size(sizeof(T));
-    if (space.dimensions.empty()) {
-        T value;
-        read_attribute_buffer(attribute, native_type, &value);
-        return py::cast(value);
-    }
-    py::array_t<T> array(space.dimensions);
+py::object read_numeric_attribute(hid_t attribute, const detail::NativeNumericType& type,
+                                  const AttributeSpace& space) {
+    const py::dtype dtype(type.numpy_name);
+    space.check_buffer_size(dtype.itemsize());
+    py::array array(dtype, space.dimensions);
     if (space.size > 0) {
-        read_attribute_buffer(attribute, native_type, array.mutable_data());
+        read_attribute_buffer(attribute, type.id, array.mutable_data());
+    }
+    if (space.dimensions.empty()) {
+        return array.attr("item")();
     }
     return array;
 }
@@ -185,14 +177,6 @@ struct VariableStrings {
         }
     }
 };
-
-std::string_view unpad_string(std::string_view value, H5T_str_t padding) {
-    if (padding == H5T_STR_NULLTERM) {
-        return value.substr(0, value.find('\0'));
-    }
-    const auto last = value.find_last_not_of(padding == H5T_STR_SPACEPAD ? ' ' : '\0');
-    return value.substr(0, last == value.npos ? 0 : last + 1);
-}
 
 py::object read_string_attribute(hid_t attribute, hid_t type, const AttributeSpace& space) {
     py::list values;
@@ -249,49 +233,11 @@ py::object read_attribute(hid_t attribute) {
         space.dimensions.push_back(static_cast<py::ssize_t>(extent));
     }
     const H5DatatypeHandle type(H5Aget_type(attribute));
-    const auto width = H5Tget_size(type.get());
-    switch (H5Tget_class(type.get())) {
-        case H5T_STRING:
-            return read_string_attribute(attribute, type.get(), space);
-        case H5T_FLOAT:
-            if (width == 4 && H5Tget_precision(type.get()) == 32) {
-                return read_numeric_attribute<float>(attribute, H5T_NATIVE_FLOAT, space);
-            }
-            if (width == 8 && H5Tget_precision(type.get()) == 64) {
-                return read_numeric_attribute<double>(attribute, H5T_NATIVE_DOUBLE, space);
-            }
-            break;
-        case H5T_INTEGER: {
-            if (H5Tget_precision(type.get()) != width * CHAR_BIT || H5Tget_offset(type.get()) != 0) {
-                break;
-            }
-            const auto sign = H5Tget_sign(type.get());
-            if (sign != H5T_SGN_NONE && sign != H5T_SGN_2) {
-                break;
-            }
-            const bool is_unsigned = sign == H5T_SGN_NONE;
-            switch (width) {
-                case 1:
-                    return is_unsigned
-                        ? read_numeric_attribute<uint8_t>(attribute, H5T_NATIVE_UINT8, space)
-                        : read_numeric_attribute<int8_t>(attribute, H5T_NATIVE_INT8, space);
-                case 2:
-                    return is_unsigned
-                        ? read_numeric_attribute<uint16_t>(attribute, H5T_NATIVE_UINT16, space)
-                        : read_numeric_attribute<int16_t>(attribute, H5T_NATIVE_INT16, space);
-                case 4:
-                    return is_unsigned
-                        ? read_numeric_attribute<uint32_t>(attribute, H5T_NATIVE_UINT32, space)
-                        : read_numeric_attribute<int32_t>(attribute, H5T_NATIVE_INT32, space);
-                case 8:
-                    return is_unsigned
-                        ? read_numeric_attribute<uint64_t>(attribute, H5T_NATIVE_UINT64, space)
-                        : read_numeric_attribute<int64_t>(attribute, H5T_NATIVE_INT64, space);
-            }
-            break;
-        }
-        default:
-            break;
+    if (H5Tget_class(type.get()) == H5T_STRING) {
+        return read_string_attribute(attribute, type.get(), space);
+    }
+    if (const auto numeric = detail::native_numeric_type(type.get())) {
+        return read_numeric_attribute(attribute, *numeric, space);
     }
     PyErr_SetString(PyExc_NotImplementedError, "Unsupported HDF5 attribute datatype");
     throw py::error_already_set();
@@ -369,7 +315,8 @@ PYBIND11_MODULE(_native, module) {
   bind_object_metadata(dataset);
   dataset.def_property_readonly("shape", [](const H5Dataset& object) {
       return shape_tuple(object.shape());
-  }).def_property_readonly("dtype", &H5Dataset::dtype);
+  }).def_property_readonly("dtype", &H5Dataset::dtype)
+    .def("read", &read_dataset);
 
   auto group = py::class_<H5Group>(module, "_Group");
   bind_object_metadata(group);

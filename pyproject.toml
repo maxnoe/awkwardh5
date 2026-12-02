@@ -77,8 +77,3 @@ select = [
   "UP",
   "B",
 ]
-
-[[tool.scikit-build.overrides]]
-if.state = "editable"
-build-dir = "build"
-editable.rebuild = true

@@ -28,7 +28,7 @@ target_compile_features(awkwardh5 PUBLIC cxx_std_17)
 target_link_libraries(awkwardh5 PUBLIC HDF5::HDF5 nlohmann_json::nlohmann_json)
 target_include_directories(awkwardh5 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cpp/include>)
 
-pybind11_add_module(_native MODULE cpp/src/_native.cpp)
+pybind11_add_module(_native MODULE cpp/src/_native.cpp cpp/src/_dataset.cpp)
 target_compile_features(_native PRIVATE cxx_std_17)
 target_link_libraries(_native PRIVATE awkwardh5)
 

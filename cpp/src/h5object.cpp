@@ -224,7 +224,7 @@ std::optional<std::vector<hsize_t>> H5Dataset::shape() const {
 }
 
 H5Type H5Dataset::dtype() const {
-    H5DatatypeHandle type(H5Dget_type(id()));
+    auto type = open_datatype();
     const auto committed = H5Tcommitted(type.get());
     if (committed < 0) {
         throw std::runtime_error("Error identifying HDF5 dataset datatype");
@@ -234,6 +234,16 @@ H5Type H5Dataset::dtype() const {
         return H5Type(H5Tcopy(type.get()));
     }
     return H5Type(type.release());
+}
+
+H5DatatypeHandle H5Dataset::open_datatype() const {
+    return H5DatatypeHandle(H5Dget_type(id()));
+}
+
+void H5Dataset::read(hid_t memory_type, void* buffer, hid_t transfer) const {
+    if (H5Dread(id(), memory_type, H5S_ALL, H5S_ALL, transfer, buffer) < 0) {
+        throw std::runtime_error("Error reading HDF5 dataset " + name());
+    }
 }
 
 } // namespace awkwardh5

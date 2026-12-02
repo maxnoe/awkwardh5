@@ -49,6 +49,32 @@ string attributes return Python scalars or NumPy arrays shaped like their HDF5
 dataspace. Null dataspaces return `None` for attribute values and dataset shapes.
 Reading an attribute with an unsupported type raises `NotImplementedError`.
 
+## Read a dataset
+
+```python
+from awkwardh5 import File
+
+with File("example.h5") as file:
+    events = file["/events"].read()
+
+print(events.type)
+```
+
+`Dataset.read()` reads the whole dataset into an Awkward Array. It preserves
+the dimensions of a simple dataspace as regular axes, including empty dimensions.
+A scalar dataspace returns a one-element array. A null dataspace returns `None`.
+
+Supported element types are full-width signed and unsigned 8-, 16-, 32-, and
+64-bit integers, 32- and 64-bit floats, and fixed- and variable-length ASCII
+and UTF-8 strings. Numeric data is converted to native byte order. String values
+use Awkward's UTF-8 string representation with surrogate escapes for invalid
+bytes. Variable-length arrays of supported numeric types become ragged lists.
+Compound datasets with numeric or fixed-length string fields become Awkward
+records in HDF5 field order.
+
+Reading an unsupported element type raises `NotImplementedError`. This includes
+enums, HDF5 array datatypes, nested compounds, and variable-length compound fields.
+
 ## Development
 
 Building the extension requires C and C++17 compilers, CMake, Python development headers,
@@ -58,6 +84,10 @@ pybind11, and the HDF5 C and nlohmann-json development packages discoverable by 
 python -m pip install -e ".[test,dev]"
 pytest
 ```
+
+Editable installs use the extension built at install time. After changing C++
+sources or CMake configuration, rebuild it with `uv sync --reinstall-package awkwardh5`
+or rerun the editable pip install.
 
 To run the Catch2 suite, configure with `BUILD_TESTING=ON`, build, and generate the test
 files before invoking CTest.
@@ -84,14 +114,14 @@ Implementation plan:
   - [X] Read data types
   - [X] Add a walk method on groups that allows a depth-first walk through the hdf5 structure
 
-- [ ] Minimal example reading simple array data structures into awkward arrays.
+- [X] Read simple datasets into Awkward Arrays, including basic compound records,
+  standalone variable-length strings, and ragged numeric arrays.
 
 - [ ] Expand to cover writing of these simple structures
 
 - [ ] Expand to cover reading in more complex h5 data types:
 
-  - [ ] Compound data types (similar to pytables tables)
-  - [ ] Variable length string and array data types in arrays
+  - [ ] Nested compounds and HDF5 array datatypes
   - [ ] Variable length string and array data types as members in compound types
 
 - [ ] Expand to cover writing of these more complex features

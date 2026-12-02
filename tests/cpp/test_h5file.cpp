@@ -3,6 +3,7 @@
 #include "test_utils.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -51,4 +52,16 @@ TEST_CASE("H5File explores the root and a dataset") {
     std::int32_t offset = 0;
     REQUIRE(H5Aread(attribute.get(), H5T_NATIVE_INT32, &offset) >= 0);
     CHECK(offset == -5);
+}
+
+TEST_CASE("H5Dataset reads all values into the requested memory type") {
+    H5File file;
+    file.open(test_data() + "/simple.h5");
+    const auto child = file.root().at("/data");
+    const auto& dataset = std::get<H5Dataset>(child);
+    file.close();
+
+    std::array<std::int32_t, 10> values{};
+    dataset.read(H5T_NATIVE_INT32, values.data());
+    CHECK(values == std::array<std::int32_t, 10>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
 }

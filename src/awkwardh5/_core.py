@@ -71,7 +71,7 @@ class _Object:
 
 
 class Dataset(_Object):
-    """Metadata for an HDF5 dataset."""
+    """A read-only HDF5 dataset."""
 
     @property
     def dtype(self):
@@ -82,6 +82,14 @@ class Dataset(_Object):
     def shape(self):
         """Dataspace dimensions, or None for a null dataspace."""
         return self._node.shape
+
+    def read(self):
+        """Read the whole dataset into an Awkward Array.
+
+        A scalar dataspace gives a one-element array. A null dataspace gives None.
+        Unsupported datatypes raise NotImplementedError.
+        """
+        return self._node.read()
 
 
 class Group(_Object):
