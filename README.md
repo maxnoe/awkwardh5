@@ -95,10 +95,19 @@ and UTF-8 strings. Numeric data is converted to native byte order. String values
 use Awkward's UTF-8 string representation with surrogate escapes for invalid
 bytes. Variable-length arrays of supported numeric types become ragged lists.
 Compound datasets with numeric or fixed-length string fields become Awkward
-records in HDF5 field order.
+records in HDF5 field order. Fixed-size array fields of those types preserve
+each field dimension as a regular Awkward axis. For example, a dataset with ten
+records and a `position` field containing three 32-bit floats has type
+`10 * {position: 3 * float32}`. Selecting just `dataset["position"]` gives
+`10 * 3 * float32`.
+Compound fields containing full-width 8-, 16-, 32-, or 64-bit HDF5 bitfields
+are read as unsigned integers of the same width, including in fixed-size arrays.
+PyTables stores boolean columns as 8-bit bitfields. To interpret a known boolean
+column, cast it explicitly with `ak.values_astype(dataset["mask"], bool)`.
 
 Reading an unsupported element type raises `NotImplementedError`. This includes
-enums, HDF5 array datatypes, nested compounds, and variable-length compound fields.
+enums, standalone HDF5 array datatypes, nested compounds, and variable-length
+compound fields.
 
 ## Development
 
@@ -148,7 +157,8 @@ Implementation plan:
 
 - [ ] Expand to cover reading in more complex h5 data types:
 
-  - [ ] Nested compounds and HDF5 array datatypes
+  - [X] Fixed-size array fields in compound types
+  - [ ] Nested compounds and standalone HDF5 array datatypes
   - [ ] Variable length string and array data types as members in compound types
 
 - [ ] Expand to cover writing of these more complex features

@@ -77,3 +77,9 @@ select = [
   "UP",
   "B",
 ]
+
+[dependency-groups]
+dev = [
+    "h5py>=3.16.0",
+    "tables>=3.11.1",
+]

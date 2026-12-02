@@ -2,6 +2,7 @@ import awkward as ak
 import h5py
 import numpy as np
 import pytest
+import tables
 
 from awkwardh5 import File
 
@@ -168,6 +169,171 @@ def test_read_padded_compound(tmp_path):
     assert ak.to_list(scalar) == expected[0]
     assert str(ak.type(empty)) == f"0 * {record_type}"
     assert ak.to_list(empty) == []
+
+
+def test_read_compound_with_fixed_size_arrays(tmp_path):
+    path = tmp_path / "compound_arrays.h5"
+    dtype = np.dtype(
+        {
+            "names": ["marker", "matrix", "labels"],
+            "formats": ["u1", (np.dtype("f4").newbyteorder("S"), (2, 3)), ("S4", (2,))],
+            "offsets": [0, 3, 28],
+            "itemsize": 40,
+        }
+    )
+    data = np.zeros((2, 3), dtype=dtype)
+    data["marker"] = np.arange(6).reshape(2, 3)
+    matrices = np.arange(36, dtype="f4").reshape(2, 3, 2, 3) / 2 - 7
+    data["matrix"] = matrices
+    labels = [
+        [["a\0b", ""], ["hi", " tea"], ["\udcff", "end"]],
+        [["one", "two"], ["3", "4"], ["5", "6"]],
+    ]
+    data["labels"] = [
+        [[value.encode("ascii", "surrogateescape") for value in pair] for pair in row]
+        for row in labels
+    ]
+
+    with h5py.File(path, "w") as file:
+        file["records"] = data
+        file["scalar"] = data[0, 1]
+
+    with File(path) as file:
+        dataset = file["records"]
+        records = dataset.read()
+        projected = dataset.read((slice(None), slice(1, None)), fields=["labels", "matrix"])
+        indexed = dataset[1, ::2, "matrix"]
+        empty = dataset.read((slice(None), slice(0, 0)), fields="matrix")
+        scalar = file["scalar"].read(fields="matrix")
+
+    record_type = "{marker: uint8, matrix: 2 * 3 * float32, labels: 2 * string}"
+    assert str(ak.type(records)) == f"2 * 3 * {record_type}"
+    assert ak.to_list(records.marker) == data["marker"].tolist()
+    assert ak.to_list(records.labels) == labels
+    assert ak.to_numpy(records.matrix).dtype == np.dtype("f4")
+    np.testing.assert_array_equal(ak.to_numpy(records.matrix), matrices)
+    record_layout = records.layout.content
+    assert isinstance(record_layout.content("matrix"), ak.contents.RegularArray)
+    assert isinstance(record_layout.content("matrix").content, ak.contents.RegularArray)
+    assert isinstance(record_layout.content("labels"), ak.contents.RegularArray)
+    assert ak.fields(projected) == ["labels", "matrix"]
+    assert ak.to_list(projected.labels) == [row[1:] for row in labels]
+    np.testing.assert_array_equal(ak.to_numpy(projected.matrix), matrices[:, 1:])
+    np.testing.assert_array_equal(ak.to_numpy(indexed), matrices[1, ::2])
+    assert str(ak.type(empty)) == "2 * 0 * 2 * 3 * float32"
+    assert ak.to_list(empty) == [[], []]
+    assert str(ak.type(scalar)) == "1 * 2 * 3 * float32"
+    np.testing.assert_array_equal(ak.to_numpy(scalar), matrices[0, 1][None])
+
+
+def test_read_compound_with_nested_array_datatype(tmp_path):
+    path = tmp_path / "nested_array.h5"
+    dtype = np.dtype([("values", ">i2", (2, 3))])
+    data = np.zeros(2, dtype)
+    data["values"] = np.arange(-6, 6, dtype="i2").reshape(2, 2, 3)
+
+    # Create two distinct HDF5 array types instead of a single multi-dimensional type.
+    inner = h5py.h5t.array_create(h5py.h5t.STD_I16BE, (3,))
+    outer = h5py.h5t.array_create(inner, (2,))
+    compound = h5py.h5t.create(h5py.h5t.COMPOUND, dtype.itemsize)
+    compound.insert(b"values", 0, outer)
+    with h5py.File(path, "w") as file:
+        space = h5py.h5s.create_simple(data.shape)
+        dataset = h5py.h5d.create(file.id, b"nested", compound, space)
+        dataset.write(h5py.h5s.ALL, h5py.h5s.ALL, data, mtype=compound)
+
+    with File(path) as file:
+        values = file["nested"]["values"]
+
+    assert str(ak.type(values)) == "2 * 2 * 3 * int16"
+    assert ak.to_numpy(values).dtype == np.dtype("i2")
+    np.testing.assert_array_equal(ak.to_numpy(values), data["values"])
+
+
+def test_read_pytables_boolean_columns_as_bitfields(tmp_path):
+    path = tmp_path / "pytables.h5"
+    columns = {
+        "enabled": tables.BoolCol(pos=0),
+        "mask": tables.BoolCol(shape=(3,), pos=1),
+        "code": tables.UInt8Col(pos=2),
+    }
+    with tables.open_file(path, mode="w") as file:
+        table = file.create_table("/", "events", columns)
+        expected = np.array(
+            [
+                (True, [True, False, True], 0),
+                (False, [False, False, True], 1),
+                (True, [True, True, False], 1),
+            ],
+            dtype=table.dtype,
+        )
+        table.append(expected)
+
+    with File(path) as file:
+        dataset = file["events"]
+        records = dataset[:]
+    masks = dataset[::2, "mask"]
+
+    assert str(ak.type(records)) == "3 * {enabled: uint8, mask: 3 * uint8, code: uint8}"
+    assert str(ak.type(masks)) == "2 * 3 * uint8"
+    assert isinstance(records.layout.content("mask"), ak.contents.RegularArray)
+    for name in expected.dtype.names:
+        np.testing.assert_array_equal(ak.to_numpy(records[name]), expected[name])
+    cast_masks = ak.values_astype(masks, bool)
+    assert str(ak.type(cast_masks)) == "2 * 3 * bool"
+    np.testing.assert_array_equal(ak.to_numpy(cast_masks), expected["mask"][::2])
+
+
+@pytest.mark.parametrize(
+    ("base", "dtype"),
+    [
+        (h5py.h5t.STD_B8LE, "u1"),
+        (h5py.h5t.STD_B16BE, ">u2"),
+        (h5py.h5t.STD_B32BE, ">u4"),
+        (h5py.h5t.STD_B64BE, ">u8"),
+    ],
+)
+def test_read_compound_with_bitfield_array(tmp_path, base, dtype):
+    path = tmp_path / "bitfields.h5"
+    records = np.zeros(2, dtype=[("id", "i1"), ("mask", dtype, (3,))])
+    records["id"] = [5, 6]
+    high_bit = 1 << (base.get_size() * 8 - 1)
+    records["mask"] = [[0, 1, high_bit], [high_bit + 1, 2, 0]]
+    compound = h5py.h5t.create(h5py.h5t.COMPOUND, records.dtype.itemsize)
+    compound.insert(b"id", 0, h5py.h5t.STD_I8LE)
+    compound.insert(b"mask", 1, h5py.h5t.array_create(base, (3,)))
+    with h5py.File(path, "w") as file:
+        space = h5py.h5s.create_simple(records.shape)
+        dataset = h5py.h5d.create(file.id, b"records", compound, space)
+        dataset.write(h5py.h5s.ALL, h5py.h5s.ALL, records, mtype=compound)
+
+    with File(path) as file:
+        dataset = file["records"]
+        result = dataset[:]
+        selected = dataset[1:, "mask"]
+
+    assert ak.to_list(result.id) == [5, 6]
+    assert isinstance(result.layout.content("mask"), ak.contents.RegularArray)
+    masks = ak.to_numpy(result["mask"])
+    assert masks.dtype == np.dtype(dtype).newbyteorder("=")
+    np.testing.assert_array_equal(masks, records["mask"])
+    np.testing.assert_array_equal(ak.to_numpy(selected), records["mask"][1:])
+
+
+def test_read_compound_rejects_unsupported_array_base(tmp_path):
+    path = tmp_path / "unsupported_array_base.h5"
+    enum = h5py.enum_dtype({"yes": 1}, basetype="u1")
+    dtype = np.dtype([("marker", "u1"), ("flags", enum, (2,))])
+    with h5py.File(path, "w") as file:
+        file.create_dataset("records", (2,), dtype=dtype)
+
+    with File(path) as file:
+        dataset = file["records"]
+        with pytest.raises(NotImplementedError):
+            dataset.read()
+        with pytest.raises(NotImplementedError):
+            dataset.read(fields="flags")
+        assert ak.to_list(dataset["marker"]) == [0, 0]
 
 
 def test_read_rejects_unsupported_datatypes(tmp_path):
