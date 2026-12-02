@@ -1,5 +1,8 @@
+import operator
 import os
-from collections.abc import KeysView, Mapping, ValuesView
+from collections.abc import KeysView, Mapping, Sequence, ValuesView
+
+from numpy import bool_
 
 from . import _native
 from ._native import Datatype as Datatype
@@ -70,6 +73,60 @@ class _Object:
         return _Attributes(self._node)
 
 
+def _normalize_selection(selection, shape):
+    indices = selection if isinstance(selection, tuple) else (selection,)
+    ellipses = sum(index is Ellipsis for index in indices)
+    if ellipses > 1:
+        raise ValueError("only one ellipsis is allowed in a dataset selection")
+    implicit_axes = len(shape) - (len(indices) - ellipses)
+    if implicit_axes < 0:
+        raise IndexError("too many indices for dataset")
+    if ellipses:
+        position = next(i for i, index in enumerate(indices) if index is Ellipsis)
+        indices = indices[:position] + (slice(None),) * implicit_axes + indices[position + 1 :]
+    else:
+        indices += (slice(None),) * implicit_axes
+
+    axes = []
+    for axis, (index, extent) in enumerate(zip(indices, shape, strict=True)):
+        if isinstance(index, slice):
+            start, stop, step = index.indices(extent)
+            if step < 0:
+                raise ValueError("dataset slice steps must be positive")
+            count = max(0, (stop - start + step - 1) // step)
+            axes.append((start, step if count > 1 else 1, count, True))
+            continue
+        if isinstance(index, (bool, bool_)):
+            raise TypeError("boolean dataset selectors are unsupported")
+        try:
+            position = operator.index(index)
+        except TypeError as error:
+            raise TypeError("dataset selectors must be integers, slices, or ellipsis") from error
+        if position < 0:
+            position += extent
+        if not 0 <= position < extent:
+            raise IndexError(f"dataset index is out of bounds for axis {axis} of size {extent}")
+        axes.append((position, 1, 1, False))
+    return axes
+
+
+def _encode_fields(fields):
+    if isinstance(fields, str):
+        names = (fields,)
+    elif isinstance(fields, Sequence) and not isinstance(fields, (bytes, bytearray)):
+        names = tuple(fields)
+    else:
+        raise TypeError("fields must be a field name or a sequence of field names")
+    if not names:
+        raise ValueError("fields must contain at least one name")
+    if not all(isinstance(name, str) for name in names):
+        raise TypeError("field names must be strings")
+    encoded = [str.encode(name, "utf-8", "surrogateescape") for name in names]
+    if len(set(encoded)) != len(encoded):
+        raise ValueError("field names must be unique")
+    return encoded
+
+
 class Dataset(_Object):
     """A read-only HDF5 dataset."""
 
@@ -83,13 +140,34 @@ class Dataset(_Object):
         """Dataspace dimensions, or None for a null dataspace."""
         return self._node.shape
 
-    def read(self):
-        """Read the whole dataset into an Awkward Array.
+    def __getitem__(self, selection):
+        """Read selected dataspace axes and compound fields using brackets."""
+        indices = selection if isinstance(selection, tuple) else (selection,)
+        fields = tuple(index for index in indices if isinstance(index, str))
+        if not fields:
+            return self.read(selection)
+        axes = tuple(index for index in indices if not isinstance(index, str))
+        return self.read(axes, fields=fields[0] if len(fields) == 1 else fields)
 
-        A scalar dataspace gives a one-element array. A null dataspace gives None.
-        Unsupported datatypes raise NotImplementedError.
+    def read(self, selection=..., *, fields=None):
+        """Read the selected region of the dataset into an Awkward Array.
+
+        Select dataspace axes with integers, positive-step slices, or ellipsis.
+        A scalar dataspace or a fully indexed element gives a one-element array.
+        A null dataspace gives None.
+
+        For compounds, a field name returns its values and a sequence of field
+        names returns records in the requested field order.
         """
-        return self._node.read()
+        full_selection = selection is Ellipsis or (
+            isinstance(selection, tuple)
+            and (not selection or (len(selection) == 1 and selection[0] is Ellipsis))
+        )
+        axes = None
+        if not full_selection:
+            axes = _normalize_selection(selection, self.shape or ())
+        names = None if fields is None else _encode_fields(fields)
+        return self._node.read(axes, names, isinstance(fields, str))
 
 
 class Group(_Object):

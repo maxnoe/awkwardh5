@@ -48,9 +48,13 @@ public:
     std::optional<std::vector<hsize_t>> shape() const;
     H5Type dtype() const;
     H5DatatypeHandle open_datatype() const;
+    H5DataspaceHandle open_dataspace() const;
 
     // The caller supplies space for the whole dataset in the given memory datatype.
     void read(hid_t memory_type, void* buffer, hid_t transfer = H5P_DEFAULT) const;
+    // The buffer follows the supplied memory dataspace and datatype.
+    void read(hid_t memory_type, void* buffer, hid_t memory_space,
+              hid_t file_space, hid_t transfer = H5P_DEFAULT) const;
 
 private:
     using H5Object::H5Object;

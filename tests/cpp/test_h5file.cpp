@@ -65,3 +65,23 @@ TEST_CASE("H5Dataset reads all values into the requested memory type") {
     dataset.read(H5T_NATIVE_INT32, values.data());
     CHECK(values == std::array<std::int32_t, 10>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
 }
+
+TEST_CASE("H5Dataset reads a strided file selection into compact memory") {
+    H5File file;
+    file.open(test_data() + "/simple.h5");
+    const auto child = file.root().at("/data");
+    const auto& dataset = std::get<H5Dataset>(child);
+    file.close();
+
+    const auto file_space = dataset.open_dataspace();
+    const hsize_t start = 2;
+    const hsize_t stride = 3;
+    const hsize_t count = 3;
+    REQUIRE(H5Sselect_hyperslab(file_space.get(), H5S_SELECT_SET, &start, &stride, &count,
+                                nullptr) >= 0);
+    const awkwardh5::H5DataspaceHandle memory_space(H5Screate_simple(1, &count, nullptr));
+    std::array<std::int32_t, 10> values;
+    values.fill(-1);
+    dataset.read(H5T_NATIVE_INT32, values.data(), memory_space.get(), file_space.get());
+    CHECK(values == std::array<std::int32_t, 10>{2, 5, 8, -1, -1, -1, -1, -1, -1, -1});
+}

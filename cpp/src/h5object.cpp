@@ -219,7 +219,7 @@ std::string H5Group::identity() const {
 }
 
 std::optional<std::vector<hsize_t>> H5Dataset::shape() const {
-    H5DataspaceHandle space(H5Dget_space(id()));
+    const auto space = open_dataspace();
     return detail::dataspace_shape(space.get());
 }
 
@@ -240,8 +240,17 @@ H5DatatypeHandle H5Dataset::open_datatype() const {
     return H5DatatypeHandle(H5Dget_type(id()));
 }
 
+H5DataspaceHandle H5Dataset::open_dataspace() const {
+    return H5DataspaceHandle(H5Dget_space(id()));
+}
+
 void H5Dataset::read(hid_t memory_type, void* buffer, hid_t transfer) const {
-    if (H5Dread(id(), memory_type, H5S_ALL, H5S_ALL, transfer, buffer) < 0) {
+    read(memory_type, buffer, H5S_ALL, H5S_ALL, transfer);
+}
+
+void H5Dataset::read(hid_t memory_type, void* buffer, hid_t memory_space,
+                     hid_t file_space, hid_t transfer) const {
+    if (H5Dread(id(), memory_type, memory_space, file_space, transfer, buffer) < 0) {
         throw std::runtime_error("Error reading HDF5 dataset " + name());
     }
 }

@@ -189,3 +189,214 @@ def test_read_rejects_unsupported_datatypes(tmp_path):
         for name in file.keys():
             with pytest.raises(NotImplementedError):
                 file[name].read()
+
+
+@pytest.fixture
+def sliced_numeric(tmp_path):
+    path = tmp_path / "sliced_numeric.h5"
+    values = np.arange(120, dtype=np.int16).reshape(4, 5, 6)
+    with h5py.File(path, "w") as file:
+        file.create_dataset("data", data=values.astype(">i2"), chunks=(2, 2, 3))
+    with File(path) as file:
+        yield file["data"], values
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        Ellipsis,
+        (),
+        2,
+        slice(-3, 100, 2),
+        slice(-(2**100), 2**100, 2**100),
+        (slice(1, None, 2), slice(-4, 4, 2), slice(1, None, 3)),
+        (Ellipsis, np.int64(-2)),
+        (2, Ellipsis, -1),
+        (-3, 2, 1),
+        (slice(None), slice(4, 1), slice(1, 5, 2)),
+        (slice(3, 0), slice(None), -1),
+        (slice(None), 2, slice(100, 101)),
+    ],
+)
+def test_read_sliced_numeric(sliced_numeric, selection):
+    dataset, values = sliced_numeric
+    expected = values[selection]
+    if expected.ndim == 0:
+        expected = np.asarray(expected)[None]
+
+    result = dataset.read(selection=selection)
+
+    assert isinstance(result, ak.Array)
+    assert str(ak.type(result)) == " * ".join([*(str(n) for n in expected.shape), "int16"])
+    actual = ak.to_numpy(result)
+    assert actual.dtype == np.dtype("int16")
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_read_does_not_access_unselected_external_data(tmp_path):
+    path = tmp_path / "external.h5"
+    values = np.arange(4, dtype=np.int32)
+    external = [
+        (tmp_path / "present.raw", 0, values.nbytes),
+        (tmp_path / "missing.raw", 0, values.nbytes),
+    ]
+    with h5py.File(path, "w") as file:
+        dataset = file.create_dataset("data", (8,), dtype=values.dtype, external=external)
+        dataset[:4] = values
+
+    with File(path) as file:
+        dataset = file["data"]
+        result = dataset.read(slice(1, 4, 2))
+        indexed = dataset[1:4:2]
+
+    assert ak.to_list(result) == [1, 3]
+    assert ak.to_list(indexed) == [1, 3]
+
+
+@pytest.mark.parametrize(
+    ("selection", "error"),
+    [
+        (4, IndexError),
+        (-5, IndexError),
+        pytest.param(10**5000, IndexError, id="very-large-integer"),
+        ((0, 0, 0, 0), IndexError),
+        ((Ellipsis, Ellipsis), ValueError),
+        (slice(None, None, 0), ValueError),
+        (slice(None, None, -1), ValueError),
+        (None, TypeError),
+        (True, TypeError),
+        ([1, 2], TypeError),
+        (np.array([True, False, True, False]), TypeError),
+    ],
+)
+def test_read_rejects_invalid_selection(sliced_numeric, selection, error):
+    dataset, _ = sliced_numeric
+    with pytest.raises(error):
+        dataset.read(selection)
+
+
+def test_read_full_selection_on_scalar_and_null(tmp_path):
+    path = tmp_path / "sliced_dataspaces.h5"
+    with h5py.File(path, "w") as file:
+        file["scalar"] = np.int32(-42)
+        file["null"] = h5py.Empty("i2")
+
+    with File(path) as file:
+        assert ak.to_list(file["scalar"].read(())) == [-42]
+        assert ak.to_list(file["scalar"].read(...)) == [-42]
+        assert file["null"].read(...) is None
+        assert file["null"].read((...,)) is None
+        with pytest.raises(IndexError):
+            file["scalar"].read(0)
+        with pytest.raises(IndexError):
+            file["null"].read(slice(None))
+
+
+def test_read_sliced_variable_length(tmp_path):
+    path = tmp_path / "sliced_vlen.h5"
+    base = np.dtype("u2")
+    with h5py.File(path, "w") as file:
+        file.create_dataset(
+            "strings", data=[["café", ""], ["茶", " hi "]], dtype=h5py.string_dtype("utf-8")
+        )
+        data = file.create_dataset("lists", (2, 2), dtype=h5py.vlen_dtype(base))
+        for index, value in zip(np.ndindex(data.shape), [[99], [], [88], [2, 3]], strict=True):
+            data[index] = np.asarray(value, dtype=base)
+
+    with File(path) as file:
+        strings = file["strings"].read((slice(None), -2))
+        lists = file["lists"].read((slice(None), -1))
+        one_list = file["lists"].read((0, -1))
+
+    assert str(ak.type(strings)) == "2 * string"
+    assert ak.to_list(strings) == ["café", "茶"]
+    assert str(ak.type(lists)) == "2 * var * uint16"
+    assert ak.to_list(lists) == [[], [2, 3]]
+    assert str(ak.type(one_list)) == "1 * var * uint16"
+    assert ak.to_list(one_list) == [[]]
+
+
+@pytest.fixture
+def sliced_compound(tmp_path):
+    path = tmp_path / "sliced_compound.h5"
+    dtype = np.dtype(
+        {
+            "names": ["name", "extra", "count"],
+            "formats": ["S5", [("value", "i1")], ">u4"],
+            "offsets": [12, 4, 20],
+            "itemsize": 28,
+        }
+    )
+    data = np.zeros((2, 3), dtype=dtype)
+    data["name"] = [[b"alpha", b"beta", b"gamma"], [b"delta", b"psi", b"omega"]]
+    data["count"] = [[1, 2, 3], [4, 5, 4294967295]]
+    with h5py.File(path, "w") as file:
+        file["records"] = data
+    with File(path) as file:
+        yield file["records"]
+
+
+def test_read_sliced_compound_fields(sliced_compound):
+    selection = (slice(None), slice(None, None, 2))
+    records = sliced_compound.read(selection, fields=["count", "name"])
+    values = sliced_compound.read(selection, fields="count")
+    all_names = sliced_compound.read(fields="name")
+    single_field_records = sliced_compound.read((0, -1), fields=["name"])
+    empty = sliced_compound.read((slice(None), slice(0, 0)), fields=["count", "name"])
+
+    assert ak.fields(records) == ["count", "name"]
+    assert str(ak.type(records)) == "2 * 2 * {count: uint32, name: string}"
+    assert ak.to_list(records) == [
+        [{"count": 1, "name": "alpha"}, {"count": 3, "name": "gamma"}],
+        [{"count": 4, "name": "delta"}, {"count": 4294967295, "name": "omega"}],
+    ]
+    assert str(ak.type(values)) == "2 * 2 * uint32"
+    assert ak.to_list(values) == [[1, 3], [4, 4294967295]]
+    assert str(ak.type(all_names)) == "2 * 3 * string"
+    assert ak.to_list(all_names) == [["alpha", "beta", "gamma"], ["delta", "psi", "omega"]]
+    assert str(ak.type(single_field_records)) == "1 * {name: string}"
+    assert ak.to_list(single_field_records) == [{"name": "gamma"}]
+    assert str(ak.type(empty)) == "2 * 0 * {count: uint32, name: string}"
+    assert ak.to_list(empty) == [[], []]
+
+
+def test_index_compound_fields(sliced_compound):
+    dataset = sliced_compound
+    names = dataset["name"]
+    counts = dataset[..., "count", ::2]
+    records = dataset[1, 1:, "count", "name"]
+
+    assert str(ak.type(names)) == "2 * 3 * string"
+    assert ak.to_list(names) == [["alpha", "beta", "gamma"], ["delta", "psi", "omega"]]
+    assert str(ak.type(counts)) == "2 * 2 * uint32"
+    assert ak.to_list(counts) == [[1, 3], [4, 4294967295]]
+    assert ak.fields(records) == ["count", "name"]
+    assert ak.to_list(records) == [
+        {"count": 5, "name": "psi"},
+        {"count": 4294967295, "name": "omega"},
+    ]
+    with pytest.raises(KeyError):
+        dataset[:, "missing"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "error"),
+    [
+        ("missing", KeyError),
+        ("name\x00extra", KeyError),
+        (["count", "missing"], KeyError),
+        (["name", "name"], ValueError),
+        ([], ValueError),
+        ("extra", NotImplementedError),
+        (["name", "extra"], NotImplementedError),
+    ],
+)
+def test_read_rejects_invalid_field_projection(sliced_compound, fields, error):
+    with pytest.raises(error):
+        sliced_compound.read(slice(0, 1), fields=fields)
+
+
+def test_read_rejects_fields_for_noncompound(sliced_numeric):
+    dataset, _ = sliced_numeric
+    with pytest.raises(TypeError):
+        dataset.read(fields="value")

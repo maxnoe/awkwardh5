@@ -64,6 +64,31 @@ print(events.type)
 the dimensions of a simple dataspace as regular axes, including empty dimensions.
 A scalar dataspace returns a one-element array. A null dataspace returns `None`.
 
+Use bracket indexing or pass a selection to `Dataset.read()` to read a subset
+of the dataset's dataspace. Both accept integers, positive-step slices, and
+tuples of indices. Use `...` to select the remaining axes. Negative indices
+count from the end, and slice bounds follow Python slicing rules.
+Integer indices remove axes. Selecting a single element by indexing every axis
+returns a one-element array. Empty slices preserve the selected shape and element
+type. An out-of-bounds integer raises `IndexError`. A zero or negative slice
+step raises `ValueError`.
+
+```python
+rows = dataset[10:20:2]
+column = matrix[::2, 3]
+all_energy = events_dataset["energy"]
+energy = events_dataset[10:20:2, "energy"]
+records = events_dataset[10:20:2, "run", "energy"]
+```
+
+For compound datasets, field names inside brackets can appear alongside
+dataspace indices. One name returns its values as an array, and multiple names
+return records in the requested field order. The explicit form is
+`read(selection, fields=...)`. Pass a sequence of names to `fields` to return
+records even when selecting a single field. An unknown name raises `KeyError`.
+Projection can read supported fields from a dataset that also contains
+unsupported fields.
+
 Supported element types are full-width signed and unsigned 8-, 16-, 32-, and
 64-bit integers, 32- and 64-bit floats, and fixed- and variable-length ASCII
 and UTF-8 strings. Numeric data is converted to native byte order. String values
@@ -117,7 +142,7 @@ Implementation plan:
 - [X] Read simple datasets into Awkward Arrays, including basic compound records,
   standalone variable-length strings, and ragged numeric arrays.
 
-- [ ] Sliced reading, including selecting compound fields
+- [X] Sliced reading, including selecting compound fields
 
 - [ ] Expand to cover writing of these simple structures
 

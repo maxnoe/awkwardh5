@@ -1,5 +1,6 @@
 #include "awkwardh5/h5file.h"
 #include "_conversion.h"
+#include "_dataset.h"
 
 #include <hdf5.h>
 #include <pybind11/numpy.h>
@@ -16,8 +17,6 @@ using h5_version_t = std::tuple<unsigned int, unsigned int, unsigned int>;
 
 
 namespace awkwardh5 {
-
-py::object read_dataset(const H5Dataset& dataset);
 
 namespace {
 
@@ -316,7 +315,8 @@ PYBIND11_MODULE(_native, module) {
   dataset.def_property_readonly("shape", [](const H5Dataset& object) {
       return shape_tuple(object.shape());
   }).def_property_readonly("dtype", &H5Dataset::dtype)
-    .def("read", &read_dataset);
+    .def("read", &read_dataset, py::arg("selection") = py::none(),
+         py::arg("fields") = py::none(), py::arg("single_field") = false);
 
   auto group = py::class_<H5Group>(module, "_Group");
   bind_object_metadata(group);

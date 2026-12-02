@@ -1,4 +1,4 @@
-#include "awkwardh5/h5object.h"
+#include "_dataset.h"
 #include "_conversion.h"
 
 #include <pybind11/numpy.h>
@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <numeric>
 #include <unordered_set>
 
 namespace py = pybind11;
@@ -80,6 +81,20 @@ private:
     H5PropertyListHandle transfer_;
 };
 
+struct DatasetReader {
+    const H5Dataset& dataset;
+    H5DataspaceHandle file_space;
+    H5DataspaceHandle memory_space;
+
+    void read(hid_t type, void* buffer, hid_t transfer = H5P_DEFAULT) const {
+        if (memory_space) {
+            dataset.read(type, buffer, memory_space.get(), file_space.get(), transfer);
+        } else {
+            dataset.read(type, buffer, transfer);
+        }
+    }
+};
+
 struct Layouts {
     py::module_ awkward = py::module_::import("awkward");
     py::object contents = awkward.attr("contents");
@@ -151,13 +166,13 @@ H5T_str_t string_padding(hid_t type) {
     return padding;
 }
 
-py::object read_strings(const Layouts& layouts, const H5Dataset& dataset, hid_t type, size_t count) {
+py::object read_strings(const Layouts& layouts, const DatasetReader& reader, hid_t type, size_t count) {
     if (variable_string(type)) {
         checked_product(count, sizeof(char*));
         std::vector<char*> values(count, nullptr);
         VariableLengthMemory memory;
         if (count != 0) {
-            dataset.read(type, values.data(), memory.transfer());
+            reader.read(type, values.data(), memory.transfer());
         }
         return string_layout(layouts, count, [&](size_t i) -> std::string_view {
             return values[i] == nullptr ? "" : values[i];
@@ -167,14 +182,14 @@ py::object read_strings(const Layouts& layouts, const H5Dataset& dataset, hid_t 
     const auto padding = string_padding(type);
     std::vector<char> values(checked_product(count, width));
     if (count != 0) {
-        dataset.read(type, values.data());
+        reader.read(type, values.data());
     }
     return string_layout(layouts, count, [&](size_t i) {
         return detail::unpad_string({values.data() + i * width, width}, padding);
     });
 }
 
-py::object read_variable_lists(const Layouts& layouts, const H5Dataset& dataset, hid_t type,
+py::object read_variable_lists(const Layouts& layouts, const DatasetReader& reader, hid_t type,
                                size_t count) {
     const H5DatatypeHandle base(H5Tget_super(type));
     const auto numeric = detail::native_numeric_type(base.get());
@@ -186,7 +201,7 @@ py::object read_variable_lists(const Layouts& layouts, const H5Dataset& dataset,
     checked_product(count, sizeof(hvl_t));
     std::vector<hvl_t> values(count);
     if (count != 0) {
-        dataset.read(memory_type.get(), values.data(), memory.transfer());
+        reader.read(memory_type.get(), values.data(), memory.transfer());
     }
     const auto offsets = list_offsets(count, [&](size_t i) { return values[i].len; });
     const auto* positions = offsets.data();
@@ -201,14 +216,42 @@ py::object read_variable_lists(const Layouts& layouts, const H5Dataset& dataset,
     return layouts.lists(offsets, layouts.numeric(data));
 }
 
-py::object read_compound(const Layouts& layouts, const H5Dataset& dataset, hid_t type,
-                         size_t count) {
+std::vector<int> compound_member_indices(hid_t type,
+                                         const std::optional<std::vector<std::string>>& fields) {
+    if (fields) {
+        std::vector<int> indices;
+        indices.reserve(fields->size());
+        for (const auto& name : *fields) {
+            int index = -1;
+            if (name.find('\0') == std::string::npos) {
+                H5E_BEGIN_TRY {
+                    index = H5Tget_member_index(type, name.c_str());
+                } H5E_END_TRY;
+            }
+            if (index < 0) {
+                PyErr_SetObject(PyExc_KeyError, detail::decode_string(name).ptr());
+                throw py::error_already_set();
+            }
+            indices.push_back(index);
+        }
+        return indices;
+    }
     const auto nfields = H5Tget_nmembers(type);
     if (nfields < 0) {
         throw std::runtime_error("Error reading HDF5 compound datatype");
     }
-    const auto record_width = H5Tget_size(type);
+    std::vector<int> indices(nfields);
+    std::iota(indices.begin(), indices.end(), 0);
+    return indices;
+}
+
+py::object read_compound(const Layouts& layouts, const DatasetReader& reader, hid_t type,
+                         size_t count, const std::optional<std::vector<std::string>>& fields,
+                         bool single_field) {
+    const auto indices = compound_member_indices(type, fields);
+    auto record_width = H5Tget_size(type);
     const H5DatatypeHandle memory_type(H5Tcreate(H5T_COMPOUND, record_width));
+    size_t projected_width = 0;
     struct Field {
         size_t offset;
         size_t width;
@@ -217,7 +260,7 @@ py::object read_compound(const Layouts& layouts, const H5Dataset& dataset, hid_t
     };
     std::vector<Field> members;
     py::list names;
-    for (int i = 0; i < nfields; ++i) {
+    for (const auto i : indices) {
         const H5DatatypeHandle member(H5Tget_member_type(type, i));
         const auto numeric = detail::native_numeric_type(member.get());
         auto padding = H5T_STR_ERROR;
@@ -232,18 +275,26 @@ py::object read_compound(const Layouts& layouts, const H5Dataset& dataset, hid_t
         if (!name) {
             throw std::runtime_error("Error reading HDF5 compound field name");
         }
-        const auto offset = H5Tget_member_offset(type, i);
+        const auto offset = fields ? projected_width : H5Tget_member_offset(type, i);
         const auto member_type = numeric ? numeric->id : member.get();
         if (H5Tinsert(memory_type.get(), name.get(), offset, member_type) < 0) {
             throw std::runtime_error("Error creating HDF5 compound memory datatype");
         }
         names.append(detail::decode_string(name.get()));
-        members.push_back({offset, H5Tget_size(member_type), numeric, padding});
+        const auto width = H5Tget_size(member_type);
+        members.push_back({offset, width, numeric, padding});
+        projected_width += width;
+    }
+    if (fields) {
+        record_width = projected_width;
+        if (H5Tset_size(memory_type.get(), record_width) < 0) {
+            throw std::runtime_error("Error sizing HDF5 compound memory datatype");
+        }
     }
 
     std::vector<char> records(checked_product(count, record_width));
     if (count != 0) {
-        dataset.read(memory_type.get(), records.data());
+        reader.read(memory_type.get(), records.data());
     }
     py::list columns;
     for (const auto& member : members) {
@@ -261,25 +312,33 @@ py::object read_compound(const Layouts& layouts, const H5Dataset& dataset, hid_t
             }));
         }
     }
+    if (single_field) {
+        return columns[0];
+    }
     return layouts.contents.attr("RecordArray")(columns, names, count);
 }
 
-py::object read_flat_layout(const Layouts& layouts, const H5Dataset& dataset, hid_t type,
-                            size_t count) {
+py::object read_flat_layout(const Layouts& layouts, const DatasetReader& reader, hid_t type,
+                            size_t count, const std::optional<std::vector<std::string>>& fields,
+                            bool single_field) {
+    const auto type_class = H5Tget_class(type);
+    if (fields && type_class != H5T_COMPOUND) {
+        throw py::type_error("fields can only be selected from a compound dataset");
+    }
     if (const auto numeric = detail::native_numeric_type(type)) {
         auto data = numeric_buffer(*numeric, count);
         if (count != 0) {
-            dataset.read(numeric->id, data.mutable_data());
+            reader.read(numeric->id, data.mutable_data());
         }
         return layouts.numeric(data);
     }
-    switch (H5Tget_class(type)) {
+    switch (type_class) {
         case H5T_STRING:
-            return read_strings(layouts, dataset, type, count);
+            return read_strings(layouts, reader, type, count);
         case H5T_VLEN:
-            return read_variable_lists(layouts, dataset, type, count);
+            return read_variable_lists(layouts, reader, type, count);
         case H5T_COMPOUND:
-            return read_compound(layouts, dataset, type, count);
+            return read_compound(layouts, reader, type, count, fields, single_field);
         default:
             unsupported_datatype();
     }
@@ -287,25 +346,69 @@ py::object read_flat_layout(const Layouts& layouts, const H5Dataset& dataset, hi
 
 } // namespace
 
-py::object read_dataset(const H5Dataset& dataset) {
-    const auto shape = dataset.shape();
-    if (!shape) {
+py::object read_dataset(const H5Dataset& dataset,
+                        const std::optional<DatasetSelection>& selection,
+                        const std::optional<std::vector<std::string>>& fields,
+                        bool single_field) {
+    DatasetReader reader{dataset, dataset.open_dataspace(), {}};
+    const auto shape = detail::dataspace_shape(reader.file_space.get());
+    if (!shape && !selection && !fields) {
         return py::none();
     }
+    if ((fields && fields->empty()) || (single_field && (!fields || fields->size() != 1))) {
+        throw py::value_error("invalid compound field selection");
+    }
+
+    std::vector<hsize_t> result_shape;
+    std::vector<hsize_t> starts, strides, counts;
+    if (selection) {
+        if (!shape || selection->size() != shape->size()) {
+            throw py::index_error("dataset selection rank does not match the dataspace");
+        }
+        for (size_t i = 0; i < selection->size(); ++i) {
+            const auto [start, stride, count, keep] = (*selection)[i];
+            const auto extent = (*shape)[i];
+            if (stride == 0 || (!keep && count != 1) || start > extent ||
+                (count != 0 && (start == extent || count - 1 > (extent - 1 - start) / stride))) {
+                throw py::index_error("dataset selection is outside the dataspace");
+            }
+            starts.push_back(start);
+            strides.push_back(stride);
+            counts.push_back(count);
+            if (keep) {
+                result_shape.push_back(count);
+            }
+        }
+    } else if (shape) {
+        result_shape = *shape;
+    }
+
     // The prefix length determines the number of empty lists along a zero axis.
     std::vector<size_t> prefix_lengths{1};
-    for (const auto extent : *shape) {
+    for (const auto extent : result_shape) {
         if (extent > max_buffer_size) {
             throw std::overflow_error("HDF5 dataset dimension is too large");
         }
         prefix_lengths.push_back(checked_product(prefix_lengths.back(), extent));
     }
+    const auto count = shape ? prefix_lengths.back() : 0;
+    if (selection && !selection->empty() && count != 0) {
+        if (H5Sselect_hyperslab(reader.file_space.get(), H5S_SELECT_SET, starts.data(),
+                               strides.data(), counts.data(), nullptr) < 0) {
+            throw std::runtime_error("Error selecting HDF5 dataset hyperslab");
+        }
+        const auto memory_extent = static_cast<hsize_t>(count);
+        reader.memory_space = H5DataspaceHandle(H5Screate_simple(1, &memory_extent, nullptr));
+    }
 
     const auto type = dataset.open_datatype();
     const Layouts layouts;
-    auto layout = read_flat_layout(layouts, dataset, type.get(), prefix_lengths.back());
-    for (size_t i = shape->size(); i > 1; --i) {
-        layout = layouts.contents.attr("RegularArray")(layout, (*shape)[i - 1], prefix_lengths[i - 1]);
+    auto layout = read_flat_layout(layouts, reader, type.get(), count, fields, single_field);
+    if (!shape) {
+        return py::none();
+    }
+    for (size_t i = result_shape.size(); i > 1; --i) {
+        layout = layouts.contents.attr("RegularArray")(layout, result_shape[i - 1], prefix_lengths[i - 1]);
     }
     return layouts.awkward.attr("Array")(layout);
 }
