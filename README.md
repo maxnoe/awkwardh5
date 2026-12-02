@@ -2,6 +2,18 @@
 
 Python bindings to libhdf5 using pybind11 and Awkward Array.
 
+## WARNING
+
+This is an experiment to tackle a complex problem using agentic coding.
+I review code, but most of it is written by OpenAI Codex models.
+See `AGENTS.md` and config files in `.codex`.
+
+If successful, this is intended to be used by ctapipe for reading / writing data.
+
+Many CTAO data types would be best expressed using variable length arrays in compound
+data types, this is however not supported by current python bindings to HDF5 (pytables, h5py).
+
+
 ## Explore an HDF5 file
 
 ```python
@@ -56,3 +68,30 @@ cmake --build build/cpp-tests --parallel
 python tests/create_test_files.py build/cpp-tests/test_files
 ctest --test-dir build/cpp-tests --output-on-failure
 ```
+
+
+## Status
+
+Implementation plan:
+
+- [X] Basic project structure for building a python extension using scikit-build-core, cmake, pybind11,
+  libhdf5. cpp tests using catch, python tests using pytest.
+
+- [X] High-level exploration of existing HDF5 files:
+  
+  - [X] Explore structure of groups and datasets
+  - [X] Read attributes
+  - [X] Read data types
+  - [X] Add a walk method on groups that allows a depth-first walk through the hdf5 structure
+
+- [ ] Minimal example reading simple array data structures into awkward arrays.
+
+- [ ] Expand to cover writing of these simple structures
+
+- [ ] Expand to cover reading in more complex h5 data types:
+
+  - [ ] Compound data types (similar to pytables tables)
+  - [ ] Variable length string and array data types in arrays
+  - [ ] Variable length string and array data types as members in compound types
+
+- [ ] Expand to cover writing of these more complex features

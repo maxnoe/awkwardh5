@@ -1,30 +1,6 @@
-awkwardh5
-
+# awkwardh5
 
 Python bindings to libhdf5, using pybind11 and awkwardarray.
-
-Implementation plan:
-
-- Basic project structure for building a python extension using scikit-build-core, cmake, pybind11,
-  libhdf5. cpp tests using catch, python tests using pytest.
-
-- High-level exploration of existing HDF5 files:
-  
-  - Explore structure of groups and datasets
-  - Read attributes
-  - Add a walk method on groups that allows a depth-first walk through the hdf5 structure
-
-- Minimal example reading simple array data structures into awkward arrays.
-
-- Expand to cover writing of these simple structures
-
-- Expand to cover reading in more complex h5 data types:
-
-  - Compound data types (similar to pytables tables)
-  - Variable length string and array data types in arrays
-  - Variable length string and array data types as members in compound types
-
-- Expand to cover writing of these more complex features
 
 ## Subagent workflow
 
