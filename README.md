@@ -117,6 +117,8 @@ Implementation plan:
 - [X] Read simple datasets into Awkward Arrays, including basic compound records,
   standalone variable-length strings, and ragged numeric arrays.
 
+- [ ] Sliced reading, including selecting compound fields
+
 - [ ] Expand to cover writing of these simple structures
 
 - [ ] Expand to cover reading in more complex h5 data types:
