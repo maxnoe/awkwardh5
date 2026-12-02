@@ -1,7 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <hdf5.h>
 
-#include "h5handle.h"
+#include "awkwardh5/h5handle.h"
 
 TEST_CASE("H5Handle constructor does not close handle on type mismatch") {
     hid_t dataspace = H5Screate(H5S_SCALAR);

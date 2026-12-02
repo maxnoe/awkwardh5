@@ -11,7 +11,8 @@ parser.add_argument("base", type=Path)
 def simple_array(base: Path):
     path = base / "simple.h5"
     with tables.open_file(path, "w") as f:
-        f.create_array("/", "data", np.arange(10))
+        data = f.create_array("/", "data", np.arange(10, dtype=np.int64))
+        data.attrs["offset"] = np.int32(-5)
     return path
 
 

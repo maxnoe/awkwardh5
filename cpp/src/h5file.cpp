@@ -7,8 +7,14 @@
 namespace awkwardh5 {
 
 void H5File::open(const std::string& path, unsigned int flags) {
-    hid_t file = H5Fopen(path.c_str(), flags, H5P_DEFAULT);
-    if (file <= 0) {
+    if (path.find('\0') != path.npos) {
+        throw std::invalid_argument("HDF5 file path contains a null byte");
+    }
+    hid_t file;
+    H5E_BEGIN_TRY {
+        file = H5Fopen(path.c_str(), flags, H5P_DEFAULT);
+    } H5E_END_TRY;
+    if (file < 0) {
         throw std::runtime_error("Error opening file");
     }
     handle_.reset(file);
@@ -16,6 +22,14 @@ void H5File::open(const std::string& path, unsigned int flags) {
 
 void H5File::close() {
     handle_.close();
+}
+
+H5Group H5File::root() const {
+    if (!handle_) {
+        throw std::invalid_argument("HDF5 file is closed");
+    }
+    H5GroupHandle root(H5Gopen2(handle_.get(), "/", H5P_DEFAULT));
+    return H5Group(std::move(root), "/");
 }
 
 }

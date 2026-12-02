@@ -27,7 +27,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libhdf5-dev ninja-build
+        run: sudo apt-get update && sudo apt-get install --yes libhdf5-dev ninja-build nlohmann-json3-dev
 
       - name: Install Python build dependencies
         run: python -m pip install --upgrade build pybind11 pytest
@@ -62,4 +62,6 @@ jobs:
         run: cmake --build build/cpp-tests --parallel
 
       - name: Run C++ tests
-        run: ctest --test-dir build/cpp-tests --output-on-failure
+        run: |
+          python tests/create_test_files.py build/cpp-tests/test_files
+          ctest --test-dir build/cpp-tests --output-on-failure

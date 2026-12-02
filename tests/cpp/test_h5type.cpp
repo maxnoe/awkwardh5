@@ -1,23 +1,20 @@
 #include <catch2/catch_test_macros.hpp>
 #include <hdf5.h>
-#include "awkwardh5/h5type.h"
+#include <variant>
 
+#include "awkwardh5/h5file.h"
+#include "awkwardh5/h5type.h"
 #include "test_utils.h"
 
-TEST_CASE("H5Type_simple") {
-    std::string dir = test_data(); 
-    std::string path = dir + "/simple.h5";
+TEST_CASE("H5Type outlives its dataset and file") {
+    const awkwardh5::H5Type type = [] {
+        awkwardh5::H5File file;
+        file.open(test_data() + "/simple.h5");
+        const auto child = file.root().at("data");
+        REQUIRE(std::holds_alternative<awkwardh5::H5Dataset>(child));
+        return std::get<awkwardh5::H5Dataset>(child).dtype();
+    }();
 
-    auto file = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-    CHECK(file != H5I_INVALID_HID);
-
-    auto dataset = H5Dopen(file, "/data", H5P_DEFAULT);
-    CHECK(dataset != H5I_INVALID_HID);
-
-    auto dtype = H5Dget_type(dataset);
-    CHECK(dtype != H5I_INVALID_HID);
-
-    awkwardh5::H5Type type{dtype};
-    // dataset should be int64 = 8 bytes
+    CHECK(type.get_class() == H5T_INTEGER);
     CHECK(type.get_size() == 8);
 }

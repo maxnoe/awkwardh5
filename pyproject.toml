@@ -33,6 +33,7 @@ dynamic = ["version"]
 
 [project.optional-dependencies]
 test = [
+  "h5py",
   "pytest>=9",
   "tables",
 ]

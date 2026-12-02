@@ -3,12 +3,14 @@ try:
 except ImportError:
     __version__ = "0+unknown"
 
-from ._core import (
-    get_hdf5_version,
-)
-
+from ._core import Dataset, Datatype, Field, File, Group, get_hdf5_version
 
 __all__ = [
+    "Dataset",
+    "Datatype",
+    "Field",
+    "File",
+    "Group",
     "__version__",
     "get_hdf5_version",
 ]

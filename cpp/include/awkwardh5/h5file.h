@@ -1,7 +1,7 @@
 #ifndef AWKWARDH5_H5FILE_H
 #define AWKWARDH5_H5FILE_H
 
-#include "h5handle.h"
+#include "awkwardh5/h5object.h"
 #include <utility>
 #include <string>
 
@@ -29,6 +29,7 @@ public:
 
     void open(const std::string& path, unsigned int flags = H5F_ACC_RDONLY);
     void close();
+    H5Group root() const;
 
     explicit operator bool() const {
         return static_cast<bool>(handle_);

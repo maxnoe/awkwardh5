@@ -1,0 +1,13 @@
+name = "reviewer"
+description = "Reviews the combined awkwardh5 production and test changes."
+model = "gpt-6.2-sol"
+model_reasoning_effort = "high"
+developer_instructions = """
+Review the combined diff against the agreed feature contract. Leave files
+untouched. Look for correctness and compatibility regressions, especially HDF5
+resource cleanup on success and failure, variable-length allocation reclamation,
+and buffer ownership across the C++ and Python boundary. Check whether the tests
+exercise the public behavior and would catch the failures you identify. Report
+actionable findings to the lead in severity order, with file and line references
+and the triggering conditions. State any verification gaps.
+"""

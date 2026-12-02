@@ -1,14 +1,18 @@
 #ifndef AWKWARDH5_H5TYPE_H
 #define AWKWARDH5_H5TYPE_H
 
-#include "h5handle.h"
+#include "awkwardh5/h5handle.h"
 
-#include <hdf5.h>
+#include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace awkwardh5 {
 
 bool is_hdf5_data_type_id(hid_t id);
+
+struct H5TypeField;
 
 class H5Type {
 public:
@@ -27,9 +31,25 @@ public:
         return *this;
     }
 
+    H5T_class_t get_class() const;
     size_t get_size() const;
+    H5T_order_t get_byteorder() const;
+    std::optional<bool> is_signed() const;
+    std::optional<H5T_cset_t> get_encoding() const;
+    std::optional<size_t> get_string_length() const;
+    bool is_variable_length() const;
+    std::optional<std::vector<H5TypeField>> get_fields() const;
+    std::optional<H5Type> get_base() const;
+    std::optional<std::vector<hsize_t>> get_shape() const;
+
 private:
     H5DatatypeHandle handle_;
+};
+
+struct H5TypeField {
+    std::string name;
+    H5Type type;
+    size_t offset;
 };
 
 } // namespace awkwardh5
