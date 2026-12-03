@@ -112,7 +112,7 @@ compound fields.
 ## Development
 
 Building the extension requires C and C++17 compilers, CMake, Python development headers,
-pybind11, and the HDF5 C and nlohmann-json development packages discoverable by CMake.
+pybind11, and the HDF5 C development package discoverable by CMake.
 
 ```console
 python -m pip install -e ".[test,dev]"

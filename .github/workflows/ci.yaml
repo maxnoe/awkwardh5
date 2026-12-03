@@ -27,7 +27,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install system dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libhdf5-dev ninja-build nlohmann-json3-dev
+        run: sudo apt-get update && sudo apt-get install --yes libhdf5-dev ninja-build
 
       - name: Install Python build dependencies
         run: python -m pip install --upgrade build pybind11 pytest
