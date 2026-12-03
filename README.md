@@ -153,12 +153,12 @@ Implementation plan:
 
 - [X] Sliced reading, including selecting compound fields
 
-- [ ] Expand to cover writing of these simple structures
-
 - [ ] Expand to cover reading in more complex h5 data types:
 
   - [X] Fixed-size array fields in compound types
   - [ ] Nested compounds and standalone HDF5 array datatypes
   - [ ] Variable length string and array data types as members in compound types
+
+- [ ] Expand to cover writing of these simple structures
 
 - [ ] Expand to cover writing of these more complex features
