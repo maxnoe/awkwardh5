@@ -49,6 +49,33 @@ string attributes return Python scalars or NumPy arrays shaped like their HDF5
 dataspace. Null dataspaces return `None` for attribute values and dataset shapes.
 Reading an attribute with an unsupported type raises `NotImplementedError`.
 
+### Storage metadata
+
+```python
+with File("example.h5") as file:
+    events = file["/events"]
+    print(events.shape, events.maxshape, events.layout, events.chunks)
+    for filt in events.filters:
+        print(filt.id, filt.name, filt.flags, filt.options)
+```
+
+| Dataset property | Meaning |
+| --- | --- |
+| `layout` | `"compact"`, `"contiguous"`, `"chunked"`, or `"virtual"` |
+| `chunks` | Chunk shape in dataspace elements, or `None` for other layouts |
+| `maxshape` | Maximum extent of each dataspace axis. An unlimited axis is `None`. Scalar and null dataspaces return `()` and `None` respectively. |
+| `ndim`, `size` | Dataspace rank and number of elements. Both scalar and null dataspaces have rank zero. Their sizes are `1` and `None` respectively. |
+| `storage_size` | Bytes HDF5 reports allocated for the dataset's raw storage. Object metadata and separately stored VLEN payloads are excluded. |
+| `filters` | Tuple of `Filter` records in write-pipeline order. Each exposes its numeric ID, HDF5 name, flags, and tuple of integer options. Inspecting the pipeline does not require decoding the data. |
+| `compression`, `compression_opts` | First recognized compression codec (`"gzip"`, `"szip"`, or `"lzf"`), and the gzip level or SZIP (coding, pixels per block) options when applicable. Use `filters` for custom codecs. |
+| `shuffle`, `fletcher32`, `scaleoffset` | Whether byte shuffling and Fletcher32 checksums are configured, and the scale-offset factor (`None` if absent). |
+
+Groups expose `storage_type` (`"compact"`, `"dense"`, or `"symbol_table"`),
+`filters` for group storage, and `nlinks`, which counts every immediate link,
+including soft and external links. `tracks_link_creation_order` reports whether
+HDF5 records link creation order. Groups and datasets both expose
+`tracks_attribute_creation_order`.
+
 ## Read a dataset
 
 ```python

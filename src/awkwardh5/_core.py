@@ -1,13 +1,25 @@
 import operator
 import os
 from collections.abc import KeysView, Mapping, Sequence, ValuesView
+from math import prod
 
 from numpy import bool_
 
 from . import _native
 from ._native import Datatype as Datatype
 from ._native import Field as Field
+from ._native import Filter as Filter
 from ._native import get_hdf5_version as get_hdf5_version
+
+# HDF5 registered filter IDs are stable even when the codec is unavailable.
+_DEFLATE = 1
+_SHUFFLE = 2
+_FLETCHER32 = 3
+_SZIP = 4
+_SCALEOFFSET = 6
+_COMPRESSION_NAMES = {_DEFLATE: "gzip", _SZIP: "szip", 32000: "lzf"}
+_SZIP_EC = 4
+_SZIP_NN = 32
 
 
 class _AttributeKeysView(KeysView):
@@ -72,6 +84,16 @@ class _Object:
         """Read-only mapping of HDF5 attributes."""
         return _Attributes(self._node)
 
+    @property
+    def filters(self):
+        """HDF5 filters in pipeline order."""
+        return self._node.filters
+
+    @property
+    def tracks_attribute_creation_order(self):
+        """Whether the object tracks attribute creation order."""
+        return self._node.tracks_attribute_creation_order
+
 
 def _normalize_selection(selection, shape):
     indices = selection if isinstance(selection, tuple) else (selection,)
@@ -131,6 +153,79 @@ class Dataset(_Object):
     """A read-only HDF5 dataset."""
 
     @property
+    def layout(self):
+        """HDF5 storage layout for the dataset."""
+        return self._node.layout
+
+    @property
+    def chunks(self):
+        """Chunk dimensions, or None for a non-chunked dataset."""
+        return self._node.chunks
+
+    @property
+    def maxshape(self):
+        """Maximum dataspace dimensions, with None for each unlimited dimension."""
+        return self._node.maxshape
+
+    @property
+    def storage_size(self):
+        """Number of bytes allocated to the dataset's raw data."""
+        return self._node.storage_size
+
+    @property
+    def ndim(self):
+        """Number of dataspace axes (zero for scalar and null dataspaces)."""
+        return len(self.shape or ())
+
+    @property
+    def size(self):
+        """Number of dataspace elements, or None for a null dataspace."""
+        shape = self.shape
+        return None if shape is None else prod(shape)
+
+    def _compression_filter(self):
+        return next((f for f in self.filters if f.id in _COMPRESSION_NAMES), None)
+
+    @property
+    def compression(self):
+        """First recognized compression codec in pipeline order, or None."""
+        codec = self._compression_filter()
+        return None if codec is None else _COMPRESSION_NAMES[codec.id]
+
+    @property
+    def compression_opts(self):
+        """Gzip level or SZIP (coding, pixels per block), when configured."""
+        codec = self._compression_filter()
+        if codec is not None:
+            if codec.id == _DEFLATE and codec.options:
+                return codec.options[0]
+            if codec.id == _SZIP and len(codec.options) >= 2:
+                mask, pixels = codec.options[:2]
+                if mask & _SZIP_EC:
+                    return ("ec", pixels)
+                if mask & _SZIP_NN:
+                    return ("nn", pixels)
+        return None
+
+    @property
+    def shuffle(self):
+        """Whether the pipeline includes the HDF5 byte shuffle filter."""
+        return any(f.id == _SHUFFLE for f in self.filters)
+
+    @property
+    def fletcher32(self):
+        """Whether the pipeline includes the Fletcher32 checksum filter."""
+        return any(f.id == _FLETCHER32 for f in self.filters)
+
+    @property
+    def scaleoffset(self):
+        """Scale-offset factor, or None when absent."""
+        for f in self.filters:
+            if f.id == _SCALEOFFSET and len(f.options) >= 2:
+                return f.options[1]
+        return None
+
+    @property
     def dtype(self):
         """The HDF5 datatype describing the dataset's elements."""
         return self._node.dtype
@@ -172,6 +267,21 @@ class Dataset(_Object):
 
 class Group(_Object):
     """An HDF5 group containing named objects."""
+
+    @property
+    def storage_type(self):
+        """HDF5 storage type for the group's links."""
+        return self._node.storage_type
+
+    @property
+    def nlinks(self):
+        """Number of direct links, including soft and external links."""
+        return self._node.nlinks
+
+    @property
+    def tracks_link_creation_order(self):
+        """Whether the group tracks link creation order."""
+        return self._node.tracks_link_creation_order
 
     def keys(self):
         """List the immediate hard-linked children in name order."""

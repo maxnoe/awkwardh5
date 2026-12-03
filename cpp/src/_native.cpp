@@ -29,15 +29,58 @@ py::list decode_names(const std::vector<std::string>& names) {
     return result;
 }
 
-py::object shape_tuple(const std::optional<std::vector<hsize_t>>& shape) {
+py::object shape_tuple(const std::optional<std::vector<hsize_t>>& shape, bool unlimited = false) {
     if (!shape) {
         return py::none();
     }
     py::tuple result(shape->size());
     for (size_t i = 0; i < shape->size(); ++i) {
-        result[i] = py::int_((*shape)[i]);
+        const auto extent = (*shape)[i];
+        if (unlimited && extent == H5S_UNLIMITED) {
+            result[i] = py::none();
+        } else {
+            result[i] = py::int_(extent);
+        }
     }
     return result;
+}
+
+const char* dataset_layout(const H5Dataset& dataset) {
+    switch (dataset.layout()) {
+        case H5D_COMPACT:
+            return "compact";
+        case H5D_CONTIGUOUS:
+            return "contiguous";
+        case H5D_CHUNKED:
+            return "chunked";
+#if H5_VERSION_GE(1, 10, 0)
+        case H5D_VIRTUAL:
+            return "virtual";
+#endif
+        default:
+            throw std::runtime_error("Unrecognized HDF5 dataset layout");
+    }
+}
+
+const char* group_storage_type(const H5Group& group) {
+    switch (group.storage_type()) {
+        case H5G_STORAGE_TYPE_COMPACT:
+            return "compact";
+        case H5G_STORAGE_TYPE_DENSE:
+            return "dense";
+        case H5G_STORAGE_TYPE_SYMBOL_TABLE:
+            return "symbol_table";
+        default:
+            throw std::runtime_error("Unrecognized HDF5 group storage type");
+    }
+}
+
+py::tuple filter_options(const H5Filter& filter) {
+    py::tuple options(filter.options.size());
+    for (size_t i = 0; i < filter.options.size(); ++i) {
+        options[i] = py::int_(filter.options[i]);
+    }
+    return options;
 }
 
 const char* datatype_kind(const H5Type& type) {
@@ -255,6 +298,16 @@ void bind_object_metadata(py::class_<Object>& binding) {
     binding.def_property_readonly("name", [](const Object& object) {
         return decode_string(object.name());
     });
+    binding.def_property_readonly("filters", [](const Object& object) {
+        auto filters = object.filters();
+        py::tuple result(filters.size());
+        for (size_t i = 0; i < filters.size(); ++i) {
+            result[i] = py::cast(std::move(filters[i]));
+        }
+        return result;
+    });
+    binding.def_property_readonly("tracks_attribute_creation_order",
+        &Object::tracks_attribute_creation_order);
     binding.def("attribute_names", [](const Object& object) {
         return decode_names(object.attribute_names());
     });
@@ -313,16 +366,39 @@ PYBIND11_MODULE(_native, module) {
               " offset=" + std::to_string(member.offset) + ">";
       });
 
+  auto filter = py::class_<H5Filter>(module, "Filter", "Read-only HDF5 filter metadata.");
+  filter.attr("__module__") = "awkwardh5";
+  filter.def_readonly("id", &H5Filter::id)
+      .def_property_readonly("name", [](const H5Filter& filter) { return decode_string(filter.name); })
+      .def_readonly("flags", &H5Filter::flags)
+      .def_property_readonly("options", filter_options)
+      .def("__repr__", [](const H5Filter& filter) {
+          return py::str("Filter(id={}, name={!r}, flags={}, options={!r})").format(
+              filter.id, decode_string(filter.name), filter.flags, filter_options(filter));
+      });
+
   auto dataset = py::class_<H5Dataset>(module, "_Dataset");
   bind_object_metadata(dataset);
   dataset.def_property_readonly("shape", [](const H5Dataset& object) {
       return shape_tuple(object.shape());
-  }).def_property_readonly("dtype", &H5Dataset::dtype)
+  })
+    .def_property_readonly("maxshape", [](const H5Dataset& object) {
+        return shape_tuple(object.maxshape(), true);
+    })
+    .def_property_readonly("layout", dataset_layout)
+    .def_property_readonly("chunks", [](const H5Dataset& object) {
+        return shape_tuple(object.chunks());
+    })
+    .def_property_readonly("storage_size", &H5Dataset::storage_size)
+    .def_property_readonly("dtype", &H5Dataset::dtype)
     .def("read", &read_dataset, py::arg("selection") = py::none(),
          py::arg("fields") = py::none(), py::arg("single_field") = false);
 
   auto group = py::class_<H5Group>(module, "_Group");
   bind_object_metadata(group);
+  group.def_property_readonly("storage_type", group_storage_type)
+      .def_property_readonly("nlinks", &H5Group::nlinks)
+      .def_property_readonly("tracks_link_creation_order", &H5Group::tracks_link_creation_order);
   group.def("keys", [](const H5Group& object) { return decode_names(object.keys()); });
   group.def("at", [](const H5Group& object, const py::bytes& path) {
       const auto key = static_cast<std::string>(path);

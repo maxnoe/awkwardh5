@@ -92,6 +92,51 @@ std::vector<std::string> path_components(std::string_view path) {
     return parts;
 }
 
+H5G_info_t group_info(hid_t group) {
+    H5G_info_t info;
+    if (H5Gget_info(group, &info) < 0) {
+        throw std::runtime_error("Error reading HDF5 group storage information");
+    }
+    return info;
+}
+
+H5D_layout_t dataset_layout(hid_t plist) {
+    const auto layout = H5Pget_layout(plist);
+    if (layout == H5D_LAYOUT_ERROR) {
+        throw std::runtime_error("Error reading HDF5 dataset layout");
+    }
+    return layout;
+}
+
+H5Filter filter_at(hid_t plist, unsigned index) {
+    H5Filter filter{};
+    size_t option_count;
+    filter.name.resize(64);
+    while (true) {
+        option_count = 0;
+        // A null filter_config lets HDF5 return the stored metadata without a codec.
+        filter.id = H5Pget_filter2(plist, index, &filter.flags, &option_count, nullptr,
+                                  filter.name.size(), filter.name.data(), nullptr);
+        if (filter.id < 0) {
+            throw std::runtime_error("Error reading HDF5 filter metadata");
+        }
+        const auto end = filter.name.find('\0');
+        if (end < filter.name.size() - 1) {
+            filter.name.resize(end);
+            break;
+        }
+        filter.name.resize(filter.name.size() * 2);
+    }
+    if (option_count != 0) {
+        filter.options.resize(option_count);
+        if (H5Pget_filter2(plist, index, nullptr, &option_count, filter.options.data(),
+                           0, nullptr, nullptr) < 0) {
+            throw std::runtime_error("Error reading HDF5 filter options");
+        }
+    }
+    return filter;
+}
+
 } // namespace
 
 namespace detail {
@@ -117,7 +162,7 @@ H5AttributeHandle open_attribute(hid_t object, const std::string& name) {
     return H5AttributeHandle(H5Aopen(object, name.c_str(), H5P_DEFAULT));
 }
 
-std::optional<std::vector<hsize_t>> dataspace_shape(hid_t space) {
+std::optional<std::vector<hsize_t>> dataspace_shape(hid_t space, bool maximum) {
     switch (H5Sget_simple_extent_type(space)) {
         case H5S_NULL:
             return std::nullopt;
@@ -129,7 +174,8 @@ std::optional<std::vector<hsize_t>> dataspace_shape(hid_t space) {
                 throw std::runtime_error("Error reading HDF5 dataspace rank");
             }
             std::vector<hsize_t> dimensions(rank);
-            if (H5Sget_simple_extent_dims(space, dimensions.data(), nullptr) < 0) {
+            if (H5Sget_simple_extent_dims(space, maximum ? nullptr : dimensions.data(),
+                                         maximum ? dimensions.data() : nullptr) < 0) {
                 throw std::runtime_error("Error reading HDF5 dataspace dimensions");
             }
             return dimensions;
@@ -137,6 +183,27 @@ std::optional<std::vector<hsize_t>> dataspace_shape(hid_t space) {
         default:
             throw std::runtime_error("Error identifying HDF5 dataspace");
     }
+}
+
+std::vector<H5Filter> filters(hid_t plist) {
+    const auto count = H5Pget_nfilters(plist);
+    if (count < 0) {
+        throw std::runtime_error("Error reading HDF5 filter pipeline");
+    }
+    std::vector<H5Filter> result;
+    result.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        result.push_back(filter_at(plist, i));
+    }
+    return result;
+}
+
+bool tracks_attribute_creation_order(hid_t plist) {
+    unsigned flags;
+    if (H5Pget_attr_creation_order(plist, &flags) < 0) {
+        throw std::runtime_error("Error reading HDF5 attribute creation order flags");
+    }
+    return (flags & H5P_CRT_ORDER_TRACKED) != 0;
 }
 
 } // namespace detail
@@ -218,9 +285,55 @@ std::string H5Group::identity() const {
 #endif
 }
 
+H5G_storage_type_t H5Group::storage_type() const {
+    return group_info(id()).storage_type;
+}
+
+hsize_t H5Group::nlinks() const {
+    return group_info(id()).nlinks;
+}
+
+bool H5Group::tracks_link_creation_order() const {
+    unsigned flags;
+    if (H5Pget_link_creation_order(creation_plist().get(), &flags) < 0) {
+        throw std::runtime_error("Error reading HDF5 link creation order flags");
+    }
+    return (flags & H5P_CRT_ORDER_TRACKED) != 0;
+}
+
 std::optional<std::vector<hsize_t>> H5Dataset::shape() const {
     const auto space = open_dataspace();
     return detail::dataspace_shape(space.get());
+}
+
+std::optional<std::vector<hsize_t>> H5Dataset::maxshape() const {
+    return detail::dataspace_shape(open_dataspace().get(), true);
+}
+
+H5D_layout_t H5Dataset::layout() const {
+    return dataset_layout(creation_plist().get());
+}
+
+std::optional<std::vector<hsize_t>> H5Dataset::chunks() const {
+    const auto plist = creation_plist();
+    if (dataset_layout(plist.get()) != H5D_CHUNKED) {
+        return std::nullopt;
+    }
+    std::vector<hsize_t> dimensions(H5S_MAX_RANK);
+    const auto rank = H5Pget_chunk(plist.get(), H5S_MAX_RANK, dimensions.data());
+    if (rank < 0 || rank > H5S_MAX_RANK) {
+        throw std::runtime_error("Error reading HDF5 chunk dimensions");
+    }
+    dimensions.resize(rank);
+    return dimensions;
+}
+
+hsize_t H5Dataset::storage_size() const {
+    const auto size = H5Dget_storage_size(id());
+    if (size == 0 && H5Eget_num(H5E_DEFAULT) > 0) {
+        throw std::runtime_error("Error reading HDF5 dataset storage size");
+    }
+    return size;
 }
 
 H5Type H5Dataset::dtype() const {

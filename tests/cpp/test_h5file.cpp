@@ -66,6 +66,29 @@ TEST_CASE("H5Dataset reads all values into the requested memory type") {
     CHECK(values == std::array<std::int32_t, 10>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
 }
 
+TEST_CASE("H5File exposes group and dataset creation metadata") {
+    H5File file;
+    file.open(test_data() + "/simple.h5");
+    const auto root = file.root();
+    const auto child = root.at("/data");
+    const auto& dataset = std::get<H5Dataset>(child);
+    file.close();
+
+    CHECK(root.nlinks() == 1);
+    CHECK_FALSE(root.tracks_link_creation_order());
+    CHECK_FALSE(root.tracks_attribute_creation_order());
+    CHECK(root.filters().empty());
+
+    CHECK(dataset.layout() == H5D_CONTIGUOUS);
+    CHECK_FALSE(dataset.chunks().has_value());
+    const auto maxshape = dataset.maxshape();
+    REQUIRE(maxshape.has_value());
+    CHECK(*maxshape == std::vector<hsize_t>{10});
+    CHECK(dataset.storage_size() == 10 * sizeof(std::int64_t));
+    CHECK_FALSE(dataset.tracks_attribute_creation_order());
+    CHECK(dataset.filters().empty());
+}
+
 TEST_CASE("H5Dataset reads a strided file selection into compact memory") {
     H5File file;
     file.open(test_data() + "/simple.h5");

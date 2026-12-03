@@ -11,15 +11,24 @@
 
 namespace awkwardh5 {
 
+struct H5Filter {
+    H5Z_filter_t id;
+    std::string name;
+    unsigned flags;
+    std::vector<unsigned> options;
+};
+
 namespace detail {
 
 std::vector<std::string> attribute_names(hid_t object);
 H5AttributeHandle open_attribute(hid_t object, const std::string& name);
-std::optional<std::vector<hsize_t>> dataspace_shape(hid_t space);
+std::optional<std::vector<hsize_t>> dataspace_shape(hid_t space, bool maximum = false);
+std::vector<H5Filter> filters(hid_t plist);
+bool tracks_attribute_creation_order(hid_t plist);
 
 } // namespace detail
 
-template <typename Handle>
+template <typename Handle, hid_t (*GetCreatePlist)(hid_t)>
 class H5Object {
 public:
     const std::string& name() const { return name_; }
@@ -32,20 +41,36 @@ public:
         return detail::open_attribute(id(), name);
     }
 
+    std::vector<H5Filter> filters() const {
+        return detail::filters(creation_plist().get());
+    }
+
+    bool tracks_attribute_creation_order() const {
+        return detail::tracks_attribute_creation_order(creation_plist().get());
+    }
+
 protected:
     H5Object(Handle handle, std::string name)
         : handle_(std::move(handle)), name_(std::move(name)) {}
 
     hid_t id() const { return handle_.get(); }
 
+    H5PropertyListHandle creation_plist() const {
+        return H5PropertyListHandle(GetCreatePlist(id()));
+    }
+
 private:
     Handle handle_;
     std::string name_;
 };
 
-class H5Dataset : public H5Object<H5DatasetHandle> {
+class H5Dataset : public H5Object<H5DatasetHandle, H5Dget_create_plist> {
 public:
     std::optional<std::vector<hsize_t>> shape() const;
+    std::optional<std::vector<hsize_t>> maxshape() const;
+    H5D_layout_t layout() const;
+    std::optional<std::vector<hsize_t>> chunks() const;
+    hsize_t storage_size() const;
     H5Type dtype() const;
     H5DatatypeHandle open_datatype() const;
     H5DataspaceHandle open_dataspace() const;
@@ -61,11 +86,14 @@ private:
     friend class H5Group;
 };
 
-class H5Group : public H5Object<H5GroupHandle> {
+class H5Group : public H5Object<H5GroupHandle, H5Gget_create_plist> {
 public:
     std::vector<std::string> keys() const;
     std::variant<H5Group, H5Dataset> at(const std::string& path) const;
     std::string identity() const;
+    H5G_storage_type_t storage_type() const;
+    hsize_t nlinks() const;
+    bool tracks_link_creation_order() const;
 
 private:
     using H5Object::H5Object;
