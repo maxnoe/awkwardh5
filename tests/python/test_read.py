@@ -226,6 +226,187 @@ def test_read_compound_with_fixed_size_arrays(tmp_path):
     np.testing.assert_array_equal(ak.to_numpy(scalar), matrices[0, 1][None])
 
 
+@pytest.fixture
+def waveform_file(tmp_path):
+    path = tmp_path / "waveforms.h5"
+    sample_dtype = np.dtype("u2").newbyteorder("S")
+    frame = h5py.h5t.array_create(h5py.h5t.py_create(sample_dtype), (40,))
+    frames = h5py.h5t.vlen_create(frame)
+    waveform = h5py.h5t.array_create(frames, (2,))
+
+    # Supply the HDF5 hvl_t memory representation directly. The payload arrays
+    # must stay alive until DatasetID.write finishes reading their pointers.
+    hvl_dtype = np.dtype([("length", np.uintp), ("pointer", np.uintp)], align=True)
+    record_dtype = np.dtype([("event_id", ">u8"), ("waveform", hvl_dtype, (2,))], align=True)
+    records = np.zeros(3, dtype=record_dtype)
+    records["event_id"] = [5, 2**63 + 7, 2**64 - 1]
+    compound = h5py.h5t.create(h5py.h5t.COMPOUND, record_dtype.itemsize)
+    compound.insert(b"event_id", record_dtype.fields["event_id"][1], h5py.h5t.STD_U64BE)
+    compound.insert(b"waveform", record_dtype.fields["waveform"][1], waveform)
+    lengths = [(2, 0), (1, 3), (0, 1)]
+    payloads = [
+        [
+            (np.arange(length * 40).reshape(length, 40) + 1000 * (2 * row + channel)).astype(
+                sample_dtype
+            )
+            for channel, length in enumerate(channels)
+        ]
+        for row, channels in enumerate(lengths)
+    ]
+    for row, channels in enumerate(payloads):
+        for channel, samples in enumerate(channels):
+            records["waveform"][row, channel] = (len(samples), samples.ctypes.data)
+
+    with h5py.File(path, "w") as file:
+        space = h5py.h5s.create_simple(records.shape)
+        dataset = h5py.h5d.create(file.id, b"events", compound, space)
+        dataset.write(h5py.h5s.ALL, h5py.h5s.ALL, records, mtype=compound)
+
+        descriptors = np.ascontiguousarray(records["waveform"])
+        # Group two hvl_t descriptors into each standalone HDF5 array element.
+        array_values = descriptors.view(f"V{waveform.get_size()}").reshape(records.shape)
+        dataset = h5py.h5d.create(file.id, b"waveforms", waveform, space)
+        dataset.write(h5py.h5s.ALL, h5py.h5s.ALL, array_values, mtype=waveform)
+        list_space = h5py.h5s.create_simple(descriptors.shape)
+        dataset = h5py.h5d.create(file.id, b"frames", frames, list_space)
+        dataset.write(h5py.h5s.ALL, h5py.h5s.ALL, descriptors, mtype=frames)
+
+    expected = [[samples.tolist() for samples in channels] for channels in payloads]
+    return path, records["event_id"].tolist(), expected
+
+
+def test_read_compound_ragged(waveform_file):
+    path, event_ids, expected = waveform_file
+    with File(path) as file:
+        dataset = file["events"]
+        waveform_repr = repr(dataset.dtype.fields["waveform"])
+        events = dataset.read()
+        projected = dataset.read(slice(None, None, 2), fields=["waveform", "event_id"])
+        selected = dataset[1, "waveform"]
+        empty = dataset.read(slice(0, 0), fields="waveform")
+
+    assert "shape=(2,) base=<Datatype kind='vlen'" in waveform_repr
+    assert "base=<Datatype kind='array' itemsize=80 shape=(40,)" in waveform_repr
+    assert str(ak.type(events)) == "3 * {event_id: uint64, waveform: 2 * var * 40 * uint16}"
+    assert ak.to_list(events.waveform) == expected
+    assert ak.to_list(events.event_id) == event_ids
+    waveform_layout = events.layout.content("waveform")
+    assert isinstance(waveform_layout, ak.contents.RegularArray)
+    assert isinstance(waveform_layout.content, ak.contents.ListOffsetArray)
+    assert isinstance(waveform_layout.content.content, ak.contents.RegularArray)
+    assert ak.fields(projected) == ["waveform", "event_id"]
+    assert ak.to_list(projected.waveform) == expected[::2]
+    assert ak.to_list(projected.event_id) == event_ids[::2]
+    assert str(ak.type(selected)) == "1 * 2 * var * 40 * uint16"
+    assert ak.to_list(selected) == expected[1:2]
+    assert str(ak.type(empty)) == "0 * 2 * var * 40 * uint16"
+    assert ak.to_list(empty) == []
+
+
+@pytest.mark.parametrize("name", ["waveforms", "frames"])
+def test_read_standalone_ragged(waveform_file, name):
+    path, _, expected = waveform_file
+    with File(path) as file:
+        dataset = file[name]
+        result = dataset.read()
+        selected = dataset[::2]
+        empty = dataset[:0]
+
+    waveform_type = "2 * var * 40 * uint16"
+    assert str(ak.type(result)) == f"3 * {waveform_type}"
+    assert ak.to_list(result) == expected
+    assert isinstance(result.layout, ak.contents.RegularArray)
+    assert isinstance(result.layout.content, ak.contents.ListOffsetArray)
+    assert isinstance(result.layout.content.content, ak.contents.RegularArray)
+    assert str(ak.type(selected)) == f"2 * {waveform_type}"
+    assert ak.to_list(selected) == expected[::2]
+    assert str(ak.type(empty)) == f"0 * {waveform_type}"
+    assert ak.to_list(empty) == []
+
+
+def test_read_standalone_fixed_size_arrays(tmp_path):
+    path = tmp_path / "fixed_size_arrays.h5"
+    dtype = np.dtype("i2")
+    disk_dtype = np.dtype((dtype.newbyteorder("S"), (2, 3)))
+    values = np.arange(-12, 12, dtype=dtype).reshape(2, 2, 2, 3)
+    with h5py.File(path, "w") as file:
+        dataset = file.create_dataset("matrices", (2, 2), dtype=disk_dtype)
+        dataset[...] = values
+        scalar = file.create_dataset("scalar", (), dtype=disk_dtype)
+        scalar[()] = values[0, 0]
+
+    with File(path) as file:
+        dataset = file["matrices"]
+        result = dataset.read()
+        selected = dataset[1, :]
+        empty = dataset[:, :0]
+        scalar = file["scalar"].read()
+
+    assert str(ak.type(result)) == "2 * 2 * 2 * 3 * int16"
+    assert str(ak.type(selected)) == "2 * 2 * 3 * int16"
+    assert str(ak.type(empty)) == "2 * 0 * 2 * 3 * int16"
+    assert str(ak.type(scalar)) == "1 * 2 * 3 * int16"
+    assert ak.to_numpy(result).dtype == dtype
+    np.testing.assert_array_equal(ak.to_numpy(result), values)
+    np.testing.assert_array_equal(ak.to_numpy(selected), values[1, :])
+    np.testing.assert_array_equal(ak.to_numpy(scalar), values[0, 0][None])
+    assert ak.to_list(empty) == [[], []]
+
+
+@pytest.mark.parametrize("variable", [False, True])
+def test_read_standalone_string_arrays(tmp_path, variable):
+    path = tmp_path / "string_arrays.h5"
+    string_dtype = h5py.string_dtype("utf-8", length=None if variable else 5)
+    expected = [["café", ""], ["茶", " hi "]]
+    values = expected if variable else [[value.encode() for value in row] for row in expected]
+    with h5py.File(path, "w") as file:
+        dataset = file.create_dataset("strings", (2,), dtype=np.dtype((string_dtype, (2,))))
+        dataset[...] = np.array(values, dtype=string_dtype)
+
+    with File(path) as file:
+        result = file["strings"].read()
+
+    assert str(ak.type(result)) == "2 * 2 * string"
+    assert ak.to_list(result) == expected
+
+
+def test_read_compound_with_variable_length_fields(tmp_path):
+    path = tmp_path / "variable_fields.h5"
+    dtype = np.dtype(
+        [
+            ("code", "u1"),
+            ("values", h5py.vlen_dtype(np.dtype("i4"))),
+            ("text", h5py.string_dtype("utf-8")),
+        ]
+    )
+    records = np.empty(3, dtype=dtype)
+    records["code"] = [3, 5, 7]
+    records["values"] = [np.array(value, dtype="i4") for value in [[], [-1], [256, 9]]]
+    records["text"] = ["café", "", "茶"]
+    with h5py.File(path, "w") as file:
+        file["records"] = records
+        file.create_dataset("empty", (0,), dtype=dtype)
+
+    with File(path) as file:
+        dataset = file["records"]
+        result = dataset.read()
+        projected = dataset.read(fields=["code", "text", "values"])
+        ids = dataset["code"]
+        empty = file["empty"].read()
+
+    record_type = "{code: uint8, values: var * int32, text: string}"
+    assert str(ak.type(result)) == f"3 * {record_type}"
+    assert str(ak.type(empty)) == f"0 * {record_type}"
+    expected = [
+        {"code": 3, "values": [], "text": "café"},
+        {"code": 5, "values": [-1], "text": ""},
+        {"code": 7, "values": [256, 9], "text": "茶"},
+    ]
+    assert ak.fields(projected) == ["code", "text", "values"]
+    assert ak.to_list(result) == ak.to_list(projected) == expected
+    assert ak.to_list(ids) == [3, 5, 7]
+
+
 def test_read_compound_with_nested_array_datatype(tmp_path):
     path = tmp_path / "nested_array.h5"
     dtype = np.dtype([("values", ">i2", (2, 3))])
@@ -341,10 +522,11 @@ def test_read_rejects_unsupported_datatypes(tmp_path):
     with h5py.File(path, "w") as file:
         datasets = {
             "enum": h5py.enum_dtype({"yes": 1}, basetype="u1"),
-            "array": np.dtype(("f4", (2,))),
+            "array_of_enums": np.dtype((h5py.enum_dtype({"yes": 1}, basetype="u1"), (2,))),
             "compound_with_compound": np.dtype([("child", [("value", "i1")])]),
-            "compound_with_strings": np.dtype([("text", h5py.string_dtype("utf-8"))]),
-            "compound_with_ragged": np.dtype([("ragged", h5py.vlen_dtype(np.dtype("i4")))]),
+            "compound_with_ragged_enum": np.dtype(
+                [("ragged", h5py.vlen_dtype(h5py.enum_dtype({"yes": 1}, basetype="u1")))]
+            ),
             "ragged_strings": h5py.vlen_dtype(np.dtype("S2")),
         }
         for name, dtype in datasets.items():

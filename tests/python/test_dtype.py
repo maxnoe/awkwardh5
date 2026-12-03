@@ -68,8 +68,7 @@ def test_numeric_dtype(dtype_path, name, kind, itemsize, byteorder, signed):
     assert dtype.fields is None
     assert dtype.base is None
     assert dtype.shape is None
-    assert kind in repr(dtype)
-    assert str(itemsize) in repr(dtype)
+    assert repr(dtype) == f"<Datatype kind='{kind}' itemsize={itemsize}>"
 
 
 def test_string_dtypes(dtype_path):
@@ -97,6 +96,7 @@ def test_compound_fields_and_enum_base(dtype_path):
         dtype = file["compound"].dtype
 
     assert dtype.kind == "compound"
+    assert repr(dtype) == "<Datatype kind='compound' itemsize=12 nfields=2>"
     assert dtype.itemsize == 12
     assert dtype.byteorder == "mixed"
     fields = dtype.fields

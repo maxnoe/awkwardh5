@@ -74,8 +74,18 @@ const char* datatype_kind(const H5Type& type) {
 }
 
 std::string datatype_repr(const H5Type& type) {
-    return std::string("<Datatype kind='") + datatype_kind(type) +
-        "' itemsize=" + std::to_string(type.get_size()) + ">";
+    auto result = std::string("<Datatype kind='") + datatype_kind(type) +
+        "' itemsize=" + std::to_string(type.get_size());
+    if (const auto count = type.get_field_count()) {
+        result += " nfields=" + std::to_string(*count);
+    }
+    if (const auto shape = type.get_shape()) {
+        result += " shape=" + py::repr(shape_tuple(shape)).cast<std::string>();
+    }
+    if (const auto base = type.get_base()) {
+        result += " base=" + datatype_repr(*base);
+    }
+    return result + ">";
 }
 
 std::optional<const char*> datatype_byteorder(const H5Type& type) {

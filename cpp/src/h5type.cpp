@@ -87,18 +87,26 @@ bool H5Type::is_variable_length() const {
     }
 }
 
-std::optional<std::vector<H5TypeField>> H5Type::get_fields() const {
+std::optional<unsigned> H5Type::get_field_count() const {
     if (get_class() != H5T_COMPOUND) {
         return std::nullopt;
     }
-    const auto id = handle_.get();
-    const auto count = H5Tget_nmembers(id);
+    const auto count = H5Tget_nmembers(handle_.get());
     if (count < 0) {
         throw std::runtime_error("Error reading HDF5 compound datatype fields");
     }
+    return static_cast<unsigned>(count);
+}
+
+std::optional<std::vector<H5TypeField>> H5Type::get_fields() const {
+    const auto count = get_field_count();
+    if (!count) {
+        return std::nullopt;
+    }
+    const auto id = handle_.get();
     std::vector<H5TypeField> fields;
-    fields.reserve(count);
-    for (unsigned index = 0; index < static_cast<unsigned>(count); ++index) {
+    fields.reserve(*count);
+    for (unsigned index = 0; index < *count; ++index) {
         const std::unique_ptr<char, decltype(&H5free_memory)> name(
             H5Tget_member_name(id, index), H5free_memory);
         if (!name) {

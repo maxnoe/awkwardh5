@@ -94,20 +94,33 @@ Supported element types are full-width signed and unsigned 8-, 16-, 32-, and
 and UTF-8 strings. Numeric data is converted to native byte order. String values
 use Awkward's UTF-8 string representation with surrogate escapes for invalid
 bytes. Variable-length arrays of supported numeric types become ragged lists.
-Compound datasets with numeric or fixed-length string fields become Awkward
+Compound datasets with numeric or string fields become Awkward
 records in HDF5 field order. Fixed-size array fields of those types preserve
 each field dimension as a regular Awkward axis. For example, a dataset with ten
 records and a `position` field containing three 32-bit floats has type
 `10 * {position: 3 * float32}`. Selecting just `dataset["position"]` gives
 `10 * 3 * float32`.
-Compound fields containing full-width 8-, 16-, 32-, or 64-bit HDF5 bitfields
-are read as unsigned integers of the same width, including in fixed-size arrays.
+
+A compound field can also contain a variable-length sequence of numeric values
+or fixed-size numeric arrays. For example, a waveform stored as an HDF5 array
+of two variable-length sequences of 40-sample `uint16` arrays gives the record
+type `{event_id: uint64, waveform: 2 * var * 40 * uint16}`. Each sequence has
+its own length, which can be zero. Use `events_dataset[::2, "waveform"]` to
+read just the waveforms from every other event.
+
+The same waveform datatype can be the element type of a standalone dataset.
+For a dataset with `N` entries, reading an array of two variable-length sequences
+of 40-sample frames yields `N * 2 * var * 40 * uint16`. Storing one sequence of
+frames per entry yields `N * var * 40 * uint16`. In both cases, a dataset slice
+selects entries and preserves the waveform axes.
+
+Full-width 8-, 16-, 32-, or 64-bit HDF5 bitfields in compound fields and array
+elements are read as unsigned integers of the same width.
 PyTables stores boolean columns as 8-bit bitfields. To interpret a known boolean
 column, cast it explicitly with `ak.values_astype(dataset["mask"], bool)`.
 
 Reading an unsupported element type raises `NotImplementedError`. This includes
-enums, standalone HDF5 array datatypes, nested compounds, and variable-length
-compound fields.
+enums, nested compounds, and variable-length sequences of compound records.
 
 ## Development
 
@@ -156,8 +169,9 @@ Implementation plan:
 - [ ] Expand to cover reading in more complex h5 data types:
 
   - [X] Fixed-size array fields in compound types
-  - [ ] Nested compounds and standalone HDF5 array datatypes
-  - [ ] Variable length string and array data types as members in compound types
+  - [X] Standalone HDF5 array datatypes
+  - [ ] Nested compounds
+  - [X] Variable length string and numeric array data types as members in compound types
 
 - [ ] Expand to cover writing of these simple structures
 

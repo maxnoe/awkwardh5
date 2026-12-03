@@ -38,6 +38,7 @@ public:
     std::optional<H5T_cset_t> get_encoding() const;
     std::optional<size_t> get_string_length() const;
     bool is_variable_length() const;
+    std::optional<unsigned> get_field_count() const;
     std::optional<std::vector<H5TypeField>> get_fields() const;
     std::optional<H5Type> get_base() const;
     std::optional<std::vector<hsize_t>> get_shape() const;
