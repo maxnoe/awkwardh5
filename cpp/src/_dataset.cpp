@@ -241,18 +241,21 @@ std::vector<int> compound_member_indices(hid_t type,
 }
 
 struct ElementType {
+    struct Field;
+
     H5DatatypeHandle owned_type;
     std::optional<detail::NativeNumericType> numeric;
     std::optional<NumericListType> list;
+    std::vector<Field> fields;
     size_t element_width = 0;
     size_t alignment = 1;
     H5T_str_t padding = H5T_STR_ERROR;
     bool variable_string = false;
+    bool contains_vlen = false;
     std::vector<hsize_t> shape;
     size_t elements_per_value = 1;
 
     hid_t id() const { return owned_type ? owned_type.get() : numeric->id; }
-    bool allocates() const { return list.has_value() || variable_string; }
     size_t width() const {
         const auto width = checked_product(elements_per_value, element_width);
         if (width == 0 || H5Tget_size(id()) != width) {
@@ -260,6 +263,12 @@ struct ElementType {
         }
         return width;
     }
+};
+
+struct ElementType::Field {
+    std::string name;
+    size_t offset;
+    ElementType type;
 };
 
 std::optional<detail::NativeNumericType> element_numeric_type(hid_t type, H5T_class_t kind) {
@@ -281,8 +290,13 @@ std::optional<detail::NativeNumericType> element_numeric_type(hid_t type, H5T_cl
     }
 }
 
+ElementType compound_type(hid_t type, const std::optional<std::vector<std::string>>& fields);
+
 ElementType element_type(H5DatatypeHandle type) {
     const auto kind = H5Tget_class(type.get());
+    if (kind == H5T_COMPOUND) {
+        return compound_type(type.get(), std::nullopt);
+    }
     if (kind == H5T_ARRAY) {
         const auto rank = H5Tget_array_ndims(type.get());
         if (rank < 0) {
@@ -317,6 +331,7 @@ ElementType element_type(H5DatatypeHandle type) {
         member.list = NumericListType{*base.numeric, std::move(base.shape), base.elements_per_value};
         member.element_width = sizeof(hvl_t);
         member.alignment = alignof(hvl_t);
+        member.contains_vlen = true;
         return member;
     }
     if (const auto numeric = element_numeric_type(type.get(), kind)) {
@@ -332,6 +347,7 @@ ElementType element_type(H5DatatypeHandle type) {
     if (member.variable_string) {
         member.element_width = sizeof(char*);
         member.alignment = alignof(const char*);
+        member.contains_vlen = true;
     } else {
         member.element_width = H5Tget_size(type.get());
         member.padding = string_padding(type.get());
@@ -340,20 +356,78 @@ ElementType element_type(H5DatatypeHandle type) {
     return member;
 }
 
-template <typename ValueAt>
+ElementType compound_type(hid_t type, const std::optional<std::vector<std::string>>& fields) {
+    const auto indices = compound_member_indices(type, fields);
+    ElementType record;
+    record.fields.reserve(indices.size());
+    for (const auto i : indices) {
+        auto member = element_type(H5DatatypeHandle(H5Tget_member_type(type, i)));
+        const std::unique_ptr<char, decltype(&H5free_memory)> name(
+            H5Tget_member_name(type, i), H5free_memory);
+        if (!name) {
+            throw std::runtime_error("Error reading HDF5 compound field name");
+        }
+        const auto offset = aligned_offset(record.element_width, member.alignment);
+        const auto width = member.width();
+        if (width > max_buffer_size - offset) {
+            throw std::overflow_error("HDF5 dataset is too large");
+        }
+        record.element_width = offset + width;
+        record.alignment = std::max(record.alignment, member.alignment);
+        record.contains_vlen = record.contains_vlen || member.contains_vlen;
+        record.fields.push_back({name.get(), offset, std::move(member)});
+    }
+    // Use aligned positions and stride for nested fields and consecutive records.
+    record.element_width = aligned_offset(record.element_width, record.alignment);
+    record.owned_type = H5DatatypeHandle(H5Tcreate(H5T_COMPOUND, record.element_width));
+    for (const auto& member : record.fields) {
+        if (H5Tinsert(record.id(), member.name.c_str(), member.offset, member.type.id()) < 0) {
+            throw std::runtime_error("Error creating HDF5 compound memory datatype");
+        }
+    }
+    return record;
+}
+
+// Values within each fixed-size array are contiguous, while arrays can be
+// separated by other fields in the enclosing record.
+struct BufferedValues {
+    const char* data;
+    size_t stride;
+    size_t offset = 0;
+    const BufferedValues* parent = nullptr;
+    size_t elements_per_value = 1;
+
+    const char* operator()(size_t i) const {
+        if (parent) {
+            return (*parent)(i / elements_per_value) + (i % elements_per_value) * stride + offset;
+        }
+        return data + i * stride + offset;
+    }
+};
+
 py::object buffered_element_layout(const Layouts& layouts, const ElementType& type,
-                                   size_t count, size_t width, ValueAt value_at) {
+                                   size_t count, const BufferedValues& values) {
     const auto elements = checked_product(count, type.elements_per_value);
-    const auto element_at = [&](size_t i) {
-        const auto value = value_at(i / type.elements_per_value);
-        return value + (i % type.elements_per_value) * type.element_width;
-    };
+    const auto element_at = type.elements_per_value == 1
+        ? values
+        : BufferedValues{nullptr, type.element_width, 0, &values, type.elements_per_value};
     py::object content;
-    if (type.numeric) {
+    if (!type.fields.empty()) {
+        py::list columns;
+        py::list names;
+        for (const auto& member : type.fields) {
+            auto member_values = element_at;
+            member_values.offset += member.offset;
+            columns.append(buffered_element_layout(layouts, member.type, elements, member_values));
+            names.append(detail::decode_string(member.name));
+        }
+        content = layouts.contents.attr("RecordArray")(columns, names, elements);
+    } else if (type.numeric) {
         auto data = numeric_buffer(*type.numeric, elements);
         auto* output = static_cast<char*>(data.mutable_data());
+        const auto width = type.elements_per_value * type.element_width;
         for (size_t i = 0; i < count; ++i) {
-            std::memcpy(output + i * width, value_at(i), width);
+            std::memcpy(output + i * width, values(i), width);
         }
         content = layouts.numeric(data);
     } else if (type.list) {
@@ -387,74 +461,11 @@ py::object read_elements(const Layouts& layouts, const DatasetReader& reader,
         return layouts.regular(layouts.numeric(data), type.shape);
     }
     std::vector<char> values(checked_product(count, width));
-    VariableLengthMemory memory(count != 0 && type.allocates());
+    VariableLengthMemory memory(count != 0 && type.contains_vlen);
     if (count != 0) {
         reader.read(type.id(), values.data(), memory.transfer());
     }
-    return buffered_element_layout(layouts, type, count, width, [&](size_t i) {
-        return values.data() + i * width;
-    });
-}
-
-py::object read_compound(const Layouts& layouts, const DatasetReader& reader, hid_t type,
-                         size_t count, const std::optional<std::vector<std::string>>& fields,
-                         bool single_field) {
-    const auto indices = compound_member_indices(type, fields);
-    size_t record_width = 0;
-    size_t record_alignment = 1;
-    bool allocates = false;
-    struct Field {
-        std::string name;
-        size_t offset;
-        size_t width;
-        ElementType type;
-    };
-    std::vector<Field> members;
-    py::list names;
-    for (const auto i : indices) {
-        auto member = element_type(H5DatatypeHandle(H5Tget_member_type(type, i)));
-        const std::unique_ptr<char, decltype(&H5free_memory)> name(
-            H5Tget_member_name(type, i), H5free_memory);
-        if (!name) {
-            throw std::runtime_error("Error reading HDF5 compound field name");
-        }
-        const auto offset = aligned_offset(record_width, member.alignment);
-        const auto width = member.width();
-        if (width > max_buffer_size - offset) {
-            throw std::overflow_error("HDF5 dataset is too large");
-        }
-        record_width = offset + width;
-        record_alignment = std::max(record_alignment, member.alignment);
-        allocates = allocates || member.allocates();
-        members.push_back({name.get(), offset, width, std::move(member)});
-    }
-    // The memory type can place members at different offsets than the file type.
-    // Keep pointer-bearing members aligned in every record, including projections.
-    record_width = aligned_offset(record_width, record_alignment);
-    const H5DatatypeHandle memory_type(H5Tcreate(H5T_COMPOUND, record_width));
-    for (const auto& member : members) {
-        if (H5Tinsert(memory_type.get(), member.name.c_str(), member.offset, member.type.id()) < 0) {
-            throw std::runtime_error("Error creating HDF5 compound memory datatype");
-        }
-        names.append(detail::decode_string(member.name));
-    }
-
-    std::vector<char> records(checked_product(count, record_width));
-    VariableLengthMemory memory(count != 0 && allocates);
-    if (count != 0) {
-        reader.read(memory_type.get(), records.data(), memory.transfer());
-    }
-    py::list columns;
-    for (const auto& member : members) {
-        const auto value_at = [&](size_t i) {
-            return records.data() + i * record_width + member.offset;
-        };
-        columns.append(buffered_element_layout(layouts, member.type, count, member.width, value_at));
-    }
-    if (single_field) {
-        return columns[0];
-    }
-    return layouts.contents.attr("RecordArray")(columns, names, count);
+    return buffered_element_layout(layouts, type, count, {values.data(), width});
 }
 
 py::object read_flat_layout(const Layouts& layouts, const DatasetReader& reader, H5DatatypeHandle type,
@@ -471,8 +482,13 @@ py::object read_flat_layout(const Layouts& layouts, const DatasetReader& reader,
         case H5T_ARRAY:
         case H5T_VLEN:
             return read_elements(layouts, reader, element_type(std::move(type)), count);
-        case H5T_COMPOUND:
-            return read_compound(layouts, reader, type.get(), count, fields, single_field);
+        case H5T_COMPOUND: {
+            auto result = read_elements(layouts, reader, compound_type(type.get(), fields), count);
+            if (single_field) {
+                return result.attr("content")(0);
+            }
+            return result;
+        }
         default:
             unsupported_datatype();
     }

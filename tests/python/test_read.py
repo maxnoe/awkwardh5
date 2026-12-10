@@ -171,6 +171,93 @@ def test_read_padded_compound(tmp_path):
     assert ak.to_list(empty) == []
 
 
+def test_read_nested_compound(tmp_path):
+    path = tmp_path / "nested_compound.h5"
+    other_endian = np.dtype("f4").newbyteorder("S")
+    vec3 = np.dtype(
+        {
+            "names": ["x", "y", "z"],
+            "formats": [other_endian, "f4", other_endian],
+            "offsets": [0, 8, 16],
+            "itemsize": 24,
+        }
+    )
+    dtype = np.dtype(
+        {
+            "names": ["event_id", "pos"],
+            "formats": [np.dtype("i4").newbyteorder("S"), vec3],
+            "offsets": [0, 12],
+            "itemsize": 40,
+        }
+    )
+    data = np.array([(13, (1.5, -2, 3)), (21, (-4, 0.25, 6)), (34, (7, 8, -9.5))], dtype=dtype)
+    with h5py.File(path, "w") as file:
+        file["events"] = data
+
+    with File(path) as file:
+        events = file["events"]
+        result = events.read()
+        positions = events[::2, "pos"]
+        projected = events.read(slice(1, None), fields=["pos", "event_id"])
+        empty = events.read(slice(0, 0))
+
+    expected = [
+        {"event_id": 13, "pos": {"x": 1.5, "y": -2, "z": 3}},
+        {"event_id": 21, "pos": {"x": -4, "y": 0.25, "z": 6}},
+        {"event_id": 34, "pos": {"x": 7, "y": 8, "z": -9.5}},
+    ]
+    assert isinstance(result.layout, ak.contents.RecordArray)
+    assert isinstance(result.layout.content("pos"), ak.contents.RecordArray)
+    assert ak.fields(result) == ["event_id", "pos"]
+    assert ak.fields(result.pos) == ["x", "y", "z"]
+    assert ak.to_list(result) == expected
+    assert ak.to_numpy(result.event_id).dtype == np.dtype("i4")
+    for axis in ["x", "y", "z"]:
+        assert ak.to_numpy(result.pos[axis]).dtype == np.dtype("f4")
+
+    assert isinstance(positions.layout, ak.contents.RecordArray)
+    assert ak.to_list(positions) == [event["pos"] for event in expected[::2]]
+    assert ak.fields(projected) == ["pos", "event_id"]
+    assert ak.to_list(projected) == expected[1:]
+    assert ak.to_list(empty) == []
+    assert empty.layout.form == result.layout.form
+
+
+def test_read_fixed_size_array_of_compound_records(tmp_path):
+    path = tmp_path / "compound_record_array.h5"
+    position = np.dtype([("x", ">f4")])
+    hit = np.dtype([("id", "u1"), ("pos", position)])
+    dtype = np.dtype([("event_id", "i4"), ("hits", hit, (2,))])
+    data = np.array(
+        [(11, [(1, (1.5,)), (2, (2.5,))]), (22, [(3, (-3.5,)), (4, (4.5,))])],
+        dtype=dtype,
+    )
+    with h5py.File(path, "w") as file:
+        file["events"] = data
+        array = file.create_dataset("array", shape=(len(data),), dtype=dtype["hits"])
+        array[:] = data["hits"]
+        file["scalar"] = data[1]
+
+    with File(path) as file:
+        events = file["events"].read()
+        hits = file["array"].read()
+        scalar = file["scalar"].read()
+
+    expected = [
+        {"event_id": 11, "hits": [{"id": 1, "pos": {"x": 1.5}}, {"id": 2, "pos": {"x": 2.5}}]},
+        {"event_id": 22, "hits": [{"id": 3, "pos": {"x": -3.5}}, {"id": 4, "pos": {"x": 4.5}}]},
+    ]
+    hit_layout = events.layout.content("hits")
+    assert isinstance(hit_layout, ak.contents.RegularArray)
+    assert hit_layout.size == 2
+    assert isinstance(hit_layout.content, ak.contents.RecordArray)
+    assert isinstance(hit_layout.content.content("pos"), ak.contents.RecordArray)
+    assert ak.to_list(events) == expected
+    assert hits.layout.form == hit_layout.form
+    assert ak.to_list(hits) == [event["hits"] for event in expected]
+    assert ak.to_list(scalar) == expected[1:]
+
+
 def test_read_compound_with_fixed_size_arrays(tmp_path):
     path = tmp_path / "compound_arrays.h5"
     dtype = np.dtype(
@@ -407,6 +494,24 @@ def test_read_compound_with_variable_length_fields(tmp_path):
     assert ak.to_list(ids) == [3, 5, 7]
 
 
+def test_read_nested_compound_with_variable_length_fields(tmp_path):
+    path = tmp_path / "nested_variable_fields.h5"
+    payload = np.dtype([("text", h5py.string_dtype("utf-8")), ("tail", "u1")])
+    dtype = np.dtype([("code", "u1"), ("payload", payload), ("end", "u1")])
+    data = np.array([(1, ("café", 2), 3), (4, ("", 5), 6), (7, ("茶", 8), 9)], dtype=dtype)
+    with h5py.File(path, "w") as file:
+        file["records"] = data
+
+    with File(path) as file:
+        result = file["records"].read()
+
+    assert ak.to_list(result) == [
+        {"code": 1, "payload": {"text": "café", "tail": 2}, "end": 3},
+        {"code": 4, "payload": {"text": "", "tail": 5}, "end": 6},
+        {"code": 7, "payload": {"text": "茶", "tail": 8}, "end": 9},
+    ]
+
+
 def test_read_compound_with_nested_array_datatype(tmp_path):
     path = tmp_path / "nested_array.h5"
     dtype = np.dtype([("values", ">i2", (2, 3))])
@@ -523,7 +628,9 @@ def test_read_rejects_unsupported_datatypes(tmp_path):
         datasets = {
             "enum": h5py.enum_dtype({"yes": 1}, basetype="u1"),
             "array_of_enums": np.dtype((h5py.enum_dtype({"yes": 1}, basetype="u1"), (2,))),
-            "compound_with_compound": np.dtype([("child", [("value", "i1")])]),
+            "compound_with_nested_enum": np.dtype(
+                [("id", "i1"), ("child", [("value", h5py.enum_dtype({"yes": 1}, basetype="u1"))])]
+            ),
             "compound_with_ragged_enum": np.dtype(
                 [("ragged", h5py.vlen_dtype(h5py.enum_dtype({"yes": 1}, basetype="u1")))]
             ),
@@ -537,6 +644,7 @@ def test_read_rejects_unsupported_datatypes(tmp_path):
         for name in file.keys():
             with pytest.raises(NotImplementedError):
                 file[name].read()
+        assert ak.to_list(file["compound_with_nested_enum"]["id"]) == [0]
 
 
 @pytest.fixture
@@ -667,10 +775,11 @@ def test_read_sliced_variable_length(tmp_path):
 @pytest.fixture
 def sliced_compound(tmp_path):
     path = tmp_path / "sliced_compound.h5"
+    enum = h5py.enum_dtype({"no": 0, "yes": 1}, basetype="u1")
     dtype = np.dtype(
         {
             "names": ["name", "extra", "count"],
-            "formats": ["S5", [("value", "i1")], ">u4"],
+            "formats": ["S5", enum, ">u4"],
             "offsets": [12, 4, 20],
             "itemsize": 28,
         }

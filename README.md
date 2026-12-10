@@ -121,10 +121,12 @@ Supported element types are full-width signed and unsigned 8-, 16-, 32-, and
 and UTF-8 strings. Numeric data is converted to native byte order. String values
 use Awkward's UTF-8 string representation with surrogate escapes for invalid
 bytes. Variable-length arrays of supported numeric types become ragged lists.
-Compound datasets with numeric or string fields become Awkward
-records in HDF5 field order. Fixed-size array fields of those types preserve
-each field dimension as a regular Awkward axis. For example, a dataset with ten
-records and a `position` field containing three 32-bit floats has type
+Compound datasets become Awkward records in HDF5 field order. Compound fields
+become nested records, so a table can have type
+`10 * {event_id: int32, pos: {x: float32, y: float32, z: float32}}`. Reading
+`dataset["pos"]` returns the `pos` records. Fixed-size arrays of supported types,
+including records, preserve each dimension as a regular Awkward axis. For
+example, ten records with a `position` field containing three 32-bit floats have type
 `10 * {position: 3 * float32}`. Selecting just `dataset["position"]` gives
 `10 * 3 * float32`.
 
@@ -147,7 +149,7 @@ PyTables stores boolean columns as 8-bit bitfields. To interpret a known boolean
 column, cast it explicitly with `ak.values_astype(dataset["mask"], bool)`.
 
 Reading an unsupported element type raises `NotImplementedError`. This includes
-enums, nested compounds, and variable-length sequences of compound records.
+enums and variable-length sequences of compound records.
 
 ## Development
 
@@ -197,7 +199,7 @@ Implementation plan:
 
   - [X] Fixed-size array fields in compound types
   - [X] Standalone HDF5 array datatypes
-  - [ ] Nested compounds
+  - [X] Nested compounds
   - [X] Variable length string and numeric array data types as members in compound types
 
 - [ ] Expand to cover writing of these simple structures
