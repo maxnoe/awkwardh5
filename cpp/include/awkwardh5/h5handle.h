@@ -1,5 +1,6 @@
 #ifndef AWKWARDH5_H5HANDLE_H
 #define AWKWARDH5_H5HANDLE_H
+#include "awkwardh5/h5error.h"
 #include <H5Ipublic.h>
 #include <hdf5.h>
 
@@ -60,7 +61,7 @@ public:
 
     void close() {
         if (id_ >= 0) {
-            if (CloseFn(id_) < 0) {
+            if (detail::h5_call(CloseFn, id_) < 0) {
                 // Some HDF5 close functions can invalidate the ID even on error.
                 const auto errors = H5Eget_current_stack();
                 const auto valid = H5Iis_valid(id_);
@@ -70,7 +71,7 @@ public:
                 if (valid == 0) {
                     id_ = H5I_INVALID_HID;
                 }
-                throw std::runtime_error("Error closing file");
+                throw detail::h5_error("Error closing file");
             }
             id_ = H5I_INVALID_HID;
         }

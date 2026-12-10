@@ -7,6 +7,11 @@
 #include <string_view>
 
 namespace awkwardh5 {
+using detail::h5_call;
+using detail::h5_check;
+using detail::h5_error;
+using detail::h5_error_stack;
+
 namespace {
 
 #if H5_VERSION_GE(1, 12, 0)
@@ -22,17 +27,17 @@ constexpr auto get_link_info = H5Lget_info;
 H5O_type_t object_type(hid_t group, const char* name) {
 #if H5_VERSION_GE(1, 12, 0)
     H5O_info2_t info;
-    const auto status = H5Oget_info_by_name3(group, name, &info, H5O_INFO_BASIC, H5P_DEFAULT);
+    h5_check("Error identifying HDF5 object", H5Oget_info_by_name3, group, name,
+             &info, H5O_INFO_BASIC, H5P_DEFAULT);
 #elif H5_VERSION_GE(1, 10, 3)
     H5O_info_t info;
-    const auto status = H5Oget_info_by_name2(group, name, &info, H5O_INFO_BASIC, H5P_DEFAULT);
+    h5_check("Error identifying HDF5 object", H5Oget_info_by_name2, group, name,
+             &info, H5O_INFO_BASIC, H5P_DEFAULT);
 #else
     H5O_info_t info;
-    const auto status = H5Oget_info_by_name(group, name, &info, H5P_DEFAULT);
+    h5_check("Error identifying HDF5 object", H5Oget_info_by_name, group, name,
+             &info, H5P_DEFAULT);
 #endif
-    if (status < 0) {
-        throw std::runtime_error("Error identifying HDF5 object");
-    }
     return info.type;
 }
 
@@ -45,7 +50,7 @@ struct Names {
             std::rethrow_exception(error);
         }
         if (status < 0) {
-            throw std::runtime_error("Error listing HDF5 names");
+            throw h5_error("Error listing HDF5 names");
         }
         return std::move(names);
     }
@@ -126,10 +131,9 @@ H5PropertyListHandle utf8_properties(const std::string& name, hid_t property_cla
     if (std::none_of(name.begin(), name.end(), [](unsigned char byte) { return byte >= 0x80; })) {
         return {};
     }
-    H5PropertyListHandle properties(H5Pcreate(property_class));
-    if (H5Pset_char_encoding(properties.get(), H5T_CSET_UTF8) < 0) {
-        throw std::runtime_error("Error setting HDF5 name encoding");
-    }
+    H5PropertyListHandle properties(h5_check("Error creating HDF5 name properties", H5Pcreate,
+                                             property_class));
+    h5_check("Error setting HDF5 name encoding", H5Pset_char_encoding, properties.get(), H5T_CSET_UTF8);
     return properties;
 }
 
@@ -155,12 +159,9 @@ hsize_t fixed_dataspace_elements(const std::vector<hsize_t>& shape) {
 hsize_t validate_write_buffer(hid_t datatype, const std::vector<hsize_t>& shape,
                              const void* buffer) {
     const auto count = fixed_dataspace_elements(shape);
-    size_t width;
-    H5E_BEGIN_TRY {
-        width = H5Tget_size(datatype);
-    } H5E_END_TRY;
+    const auto width = h5_call(H5Tget_size, datatype);
     if (width == 0) {
-        throw std::invalid_argument("Invalid HDF5 datatype");
+        throw std::invalid_argument("Invalid HDF5 datatype" + h5_error_stack());
     }
     if (count > std::numeric_limits<size_t>::max() / width) {
         throw std::invalid_argument("Fixed HDF5 shape is too large for the datatype");
@@ -172,57 +173,43 @@ hsize_t validate_write_buffer(hid_t datatype, const std::vector<hsize_t>& shape,
 }
 
 H5DataspaceHandle fixed_dataspace(const std::vector<hsize_t>& shape) {
-    return H5DataspaceHandle(shape.empty() ? H5Screate(H5S_SCALAR)
-        : H5Screate_simple(static_cast<int>(shape.size()), shape.data(), nullptr));
+    constexpr auto context = "Error creating HDF5 dataspace";
+    return H5DataspaceHandle(shape.empty() ? h5_check(context, H5Screate, H5S_SCALAR)
+        : h5_check(context, H5Screate_simple, static_cast<int>(shape.size()), shape.data(), nullptr));
 }
 
 herr_t delete_attribute(hid_t object, const std::string& name) {
-    herr_t status;
-    H5E_BEGIN_TRY {
-        status = H5Adelete(object, name.c_str());
-    } H5E_END_TRY;
-    return status;
+    return h5_call(H5Adelete, object, name.c_str());
 }
 
 herr_t rename_attribute(hid_t object, const std::string& from, const std::string& to) {
-    herr_t status;
-    H5E_BEGIN_TRY {
-        status = H5Arename(object, from.c_str(), to.c_str());
-    } H5E_END_TRY;
-    return status;
+    return h5_call(H5Arename, object, from.c_str(), to.c_str());
 }
 
-herr_t write_attribute_buffer(hid_t attribute, hid_t datatype, hsize_t count,
-                              const void* buffer) {
-    herr_t status = 0;
-    if (count != 0) {
-        H5E_BEGIN_TRY {
-            status = H5Awrite(attribute, datatype, buffer);
-        } H5E_END_TRY;
-    }
-    return status;
+herr_t write_attribute_buffer(hid_t attribute, hid_t datatype, hsize_t count, const void* buffer) {
+    return count == 0 ? 0 : h5_call(H5Awrite, attribute, datatype, buffer);
 }
 
 void initialize_attribute(hid_t object, const std::string& name, hid_t datatype, hid_t space,
                           hid_t properties, hsize_t count, const void* buffer) {
-    hid_t id;
-    H5E_BEGIN_TRY {
-        id = H5Acreate2(object, name.c_str(), datatype, space, properties, H5P_DEFAULT);
-    } H5E_END_TRY;
-    if (id < 0) {
-        throw std::runtime_error("Error creating HDF5 attribute");
-    }
-
+    const auto id = h5_check("Error creating HDF5 attribute", H5Acreate2, object, name.c_str(),
+                             datatype, space, properties, H5P_DEFAULT);
     herr_t status;
+    H5ErrorStackHandle write_error;
     {
         const H5AttributeHandle attribute(id);
         status = write_attribute_buffer(attribute.get(), datatype, count, buffer);
+        if (status < 0) {
+            write_error.reset(H5Eget_current_stack());
+        }
     }
     if (status < 0) {
         if (delete_attribute(object, name) < 0) {
-            throw std::runtime_error("Error writing HDF5 attribute and removing incomplete attribute");
+            const auto cleanup_error = h5_error_stack();
+            throw detail::H5Error("Error writing HDF5 attribute" + h5_error_stack(write_error.get())
+                + "\nError removing incomplete HDF5 attribute" + cleanup_error);
         }
-        throw std::runtime_error("Error writing HDF5 attribute");
+        throw detail::H5Error("Error writing HDF5 attribute" + h5_error_stack(write_error.get()));
     }
 }
 
@@ -240,42 +227,56 @@ std::pair<std::string, std::string> unused_attribute_names(hid_t object) {
 void install_replacement_attribute(hid_t object, const std::string& name,
                                    const std::string& staged, const std::string& backup) {
     if (rename_attribute(object, name, backup) < 0) {
-        if (delete_attribute(object, staged) < 0) {
-            throw std::runtime_error("Error staging HDF5 attribute replacement and removing staged attribute");
+        H5ErrorStackHandle error;
+        error.reset(H5Eget_current_stack());
+        const auto removed = delete_attribute(object, staged);
+        const auto cleanup_error = removed < 0 ? h5_error_stack() : std::string{};
+        auto message = "Error staging HDF5 attribute replacement" + h5_error_stack(error.get());
+        if (removed < 0) {
+            message += "\nError removing staged HDF5 attribute" + cleanup_error;
         }
-        throw std::runtime_error("Error staging HDF5 attribute replacement");
+        throw detail::H5Error(message);
     }
     if (rename_attribute(object, staged, name) < 0) {
+        H5ErrorStackHandle error;
+        error.reset(H5Eget_current_stack());
         const auto restored = rename_attribute(object, backup, name);
-        const auto removed = delete_attribute(object, staged);
-        if (restored < 0 || removed < 0) {
-            throw std::runtime_error("Error replacing HDF5 attribute and rolling back the replacement");
+        H5ErrorStackHandle restore_error;
+        if (restored < 0) {
+            restore_error.reset(H5Eget_current_stack());
         }
-        throw std::runtime_error("Error replacing HDF5 attribute");
+        const auto removed = delete_attribute(object, staged);
+        const auto cleanup_error = removed < 0 ? h5_error_stack() : std::string{};
+        auto message = "Error replacing HDF5 attribute" + h5_error_stack(error.get());
+        if (restored < 0) {
+            message += "\nError restoring original HDF5 attribute" + h5_error_stack(restore_error.get());
+        }
+        if (removed < 0) {
+            message += "\nError removing staged HDF5 attribute" + cleanup_error;
+        }
+        throw detail::H5Error(message);
     }
     if (delete_attribute(object, backup) < 0) {
+        H5ErrorStackHandle error;
+        error.reset(H5Eget_current_stack());
         if (rename_attribute(object, name, staged) < 0 ||
             rename_attribute(object, backup, name) < 0 || delete_attribute(object, staged) < 0) {
-            throw std::runtime_error("Error removing HDF5 attribute backup and rolling back the replacement");
+            const auto rollback_error = h5_error_stack();
+            throw detail::H5Error("Error removing HDF5 attribute backup" + h5_error_stack(error.get())
+                + "\nError rolling back HDF5 attribute replacement" + rollback_error);
         }
-        throw std::runtime_error("Error removing HDF5 attribute backup");
+        throw detail::H5Error("Error removing HDF5 attribute backup" + h5_error_stack(error.get()));
     }
 }
 
 H5G_info_t group_info(hid_t group) {
     H5G_info_t info;
-    if (H5Gget_info(group, &info) < 0) {
-        throw std::runtime_error("Error reading HDF5 group storage information");
-    }
+    h5_check("Error reading HDF5 group storage information", H5Gget_info, group, &info);
     return info;
 }
 
 H5D_layout_t dataset_layout(hid_t plist) {
-    const auto layout = H5Pget_layout(plist);
-    if (layout == H5D_LAYOUT_ERROR) {
-        throw std::runtime_error("Error reading HDF5 dataset layout");
-    }
-    return layout;
+    return h5_check("Error reading HDF5 dataset layout", H5Pget_layout, plist);
 }
 
 H5Filter filter_at(hid_t plist, unsigned index) {
@@ -285,11 +286,9 @@ H5Filter filter_at(hid_t plist, unsigned index) {
     while (true) {
         option_count = 0;
         // A null filter_config lets HDF5 return the stored metadata without a codec.
-        filter.id = H5Pget_filter2(plist, index, &filter.flags, &option_count, nullptr,
-                                  filter.name.size(), filter.name.data(), nullptr);
-        if (filter.id < 0) {
-            throw std::runtime_error("Error reading HDF5 filter metadata");
-        }
+        filter.id = h5_check("Error reading HDF5 filter metadata", H5Pget_filter2, plist, index,
+                             &filter.flags, &option_count, nullptr, filter.name.size(),
+                             filter.name.data(), nullptr);
         const auto end = filter.name.find('\0');
         if (end < filter.name.size() - 1) {
             filter.name.resize(end);
@@ -299,10 +298,8 @@ H5Filter filter_at(hid_t plist, unsigned index) {
     }
     if (option_count != 0) {
         filter.options.resize(option_count);
-        if (H5Pget_filter2(plist, index, nullptr, &option_count, filter.options.data(),
-                           0, nullptr, nullptr) < 0) {
-            throw std::runtime_error("Error reading HDF5 filter options");
-        }
+        h5_check("Error reading HDF5 filter options", H5Pget_filter2, plist, index, nullptr,
+                 &option_count, filter.options.data(), 0, nullptr, nullptr);
     }
     return filter;
 }
@@ -314,24 +311,21 @@ namespace detail {
 std::vector<std::string> attribute_names(hid_t object) {
     Names output;
     const auto status =
-        H5Aiterate2(object, H5_INDEX_NAME, H5_ITER_INC, nullptr, collect_attribute, &output);
+        h5_call(H5Aiterate2, object, H5_INDEX_NAME, H5_ITER_INC, nullptr, collect_attribute, &output);
     return output.result(status);
 }
 
 hsize_t attribute_count(hid_t object) {
 #if H5_VERSION_GE(1, 12, 0)
     H5O_info2_t info;
-    const auto status = H5Oget_info3(object, &info, H5O_INFO_NUM_ATTRS);
+    h5_check("Error reading HDF5 attribute count", H5Oget_info3, object, &info, H5O_INFO_NUM_ATTRS);
 #elif H5_VERSION_GE(1, 10, 3)
     H5O_info_t info;
-    const auto status = H5Oget_info2(object, &info, H5O_INFO_NUM_ATTRS);
+    h5_check("Error reading HDF5 attribute count", H5Oget_info2, object, &info, H5O_INFO_NUM_ATTRS);
 #else
     H5O_info_t info;
-    const auto status = H5Oget_info(object, &info);
+    h5_check("Error reading HDF5 attribute count", H5Oget_info, object, &info);
 #endif
-    if (status < 0) {
-        throw std::runtime_error("Error reading HDF5 attribute count");
-    }
     return info.num_attrs;
 }
 
@@ -339,18 +333,15 @@ bool attribute_exists(hid_t object, const std::string& name) {
     if (name.empty() || name.find('\0') != name.npos) {
         return false;
     }
-    const auto exists = H5Aexists(object, name.c_str());
-    if (exists < 0) {
-        throw std::runtime_error("Error checking HDF5 attribute");
-    }
-    return exists > 0;
+    return h5_check("Error checking HDF5 attribute", H5Aexists, object, name.c_str()) > 0;
 }
 
 H5AttributeHandle open_attribute(hid_t object, const std::string& name) {
     if (!attribute_exists(object, name)) {
         throw std::out_of_range("No such HDF5 attribute");
     }
-    return H5AttributeHandle(H5Aopen(object, name.c_str(), H5P_DEFAULT));
+    return H5AttributeHandle(h5_check("Error opening HDF5 attribute", H5Aopen, object,
+                                     name.c_str(), H5P_DEFAULT));
 }
 
 void write_attribute(hid_t object, const std::string& name, hid_t datatype,
@@ -369,16 +360,16 @@ void write_attribute(hid_t object, const std::string& name, hid_t datatype,
 
     {
         const auto current = open_attribute(object, name);
-        const H5DatatypeHandle current_type(H5Aget_type(current.get()));
-        const H5DataspaceHandle current_space(H5Aget_space(current.get()));
-        const auto same_type = H5Tequal(current_type.get(), datatype);
-        const auto same_space = H5Sextent_equal(current_space.get(), space.get());
-        if (same_type < 0 || same_space < 0) {
-            throw std::runtime_error("Error comparing HDF5 attribute metadata");
-        }
+        const H5DatatypeHandle current_type(h5_check("Error opening HDF5 attribute datatype",
+                                                     H5Aget_type, current.get()));
+        const H5DataspaceHandle current_space(h5_check("Error opening HDF5 attribute dataspace",
+                                                       H5Aget_space, current.get()));
+        constexpr auto compare_error = "Error comparing HDF5 attribute metadata";
+        const auto same_type = h5_check(compare_error, H5Tequal, current_type.get(), datatype);
+        const auto same_space = h5_check(compare_error, H5Sextent_equal, current_space.get(), space.get());
         if (same_type && same_space) {
             if (write_attribute_buffer(current.get(), datatype, count, buffer) < 0) {
-                throw std::runtime_error("Error updating HDF5 attribute");
+                throw h5_error("Error updating HDF5 attribute");
             }
             return;
         }
@@ -391,33 +382,26 @@ void write_attribute(hid_t object, const std::string& name, hid_t datatype,
 }
 
 std::optional<std::vector<hsize_t>> dataspace_shape(hid_t space, bool maximum) {
-    switch (H5Sget_simple_extent_type(space)) {
+    switch (h5_call(H5Sget_simple_extent_type, space)) {
         case H5S_NULL:
             return std::nullopt;
         case H5S_SCALAR:
             return std::vector<hsize_t>();
         case H5S_SIMPLE: {
-            const auto rank = H5Sget_simple_extent_ndims(space);
-            if (rank < 0) {
-                throw std::runtime_error("Error reading HDF5 dataspace rank");
-            }
+            const auto rank = h5_check("Error reading HDF5 dataspace rank", H5Sget_simple_extent_ndims,
+                                       space);
             std::vector<hsize_t> dimensions(rank);
-            if (H5Sget_simple_extent_dims(space, maximum ? nullptr : dimensions.data(),
-                                         maximum ? dimensions.data() : nullptr) < 0) {
-                throw std::runtime_error("Error reading HDF5 dataspace dimensions");
-            }
+            h5_check("Error reading HDF5 dataspace dimensions", H5Sget_simple_extent_dims, space,
+                     maximum ? nullptr : dimensions.data(), maximum ? dimensions.data() : nullptr);
             return dimensions;
         }
         default:
-            throw std::runtime_error("Error identifying HDF5 dataspace");
+            throw h5_error("Error identifying HDF5 dataspace");
     }
 }
 
 std::vector<H5Filter> filters(hid_t plist) {
-    const auto count = H5Pget_nfilters(plist);
-    if (count < 0) {
-        throw std::runtime_error("Error reading HDF5 filter pipeline");
-    }
+    const auto count = h5_check("Error reading HDF5 filter pipeline", H5Pget_nfilters, plist);
     std::vector<H5Filter> result;
     result.reserve(count);
     for (int i = 0; i < count; ++i) {
@@ -428,9 +412,8 @@ std::vector<H5Filter> filters(hid_t plist) {
 
 bool tracks_attribute_creation_order(hid_t plist) {
     unsigned flags;
-    if (H5Pget_attr_creation_order(plist, &flags) < 0) {
-        throw std::runtime_error("Error reading HDF5 attribute creation order flags");
-    }
+    h5_check("Error reading HDF5 attribute creation order flags", H5Pget_attr_creation_order, plist,
+             &flags);
     return (flags & H5P_CRT_ORDER_TRACKED) != 0;
 }
 
@@ -439,7 +422,7 @@ bool tracks_attribute_creation_order(hid_t plist) {
 std::vector<std::string> H5Group::keys() const {
     Names output;
     const auto status =
-        iterate_links(id(), H5_INDEX_NAME, H5_ITER_INC, nullptr, collect_link, &output);
+        h5_call(iterate_links, id(), H5_INDEX_NAME, H5_ITER_INC, nullptr, collect_link, &output);
     return output.result(status);
 }
 
@@ -450,21 +433,19 @@ std::variant<H5Group, H5Dataset> H5Group::at(const std::string& path) const {
 
     const bool absolute = path.front() == '/';
     std::string current_name = absolute ? "/" : name();
-    H5GroupHandle parent(H5Gopen2(id(), absolute ? "/" : ".", H5P_DEFAULT));
+    constexpr auto group_error = "Error opening HDF5 group";
+    H5GroupHandle parent(h5_check(group_error, H5Gopen2, id(), absolute ? "/" : ".", H5P_DEFAULT));
     const auto parts = path_components(path);
     for (size_t i = 0; i < parts.size(); ++i) {
         const auto& part = parts[i];
-        const auto exists = H5Lexists(parent.get(), part.c_str(), H5P_DEFAULT);
-        if (exists < 0) {
-            throw std::runtime_error("Error checking HDF5 link");
-        }
+        const auto exists = h5_check("Error checking HDF5 link", H5Lexists, parent.get(),
+                                     part.c_str(), H5P_DEFAULT);
         if (exists == 0) {
             throw std::out_of_range("No such HDF5 object");
         }
         LinkInfo link;
-        if (get_link_info(parent.get(), part.c_str(), &link, H5P_DEFAULT) < 0) {
-            throw std::runtime_error("Error identifying HDF5 link");
-        }
+        h5_check("Error identifying HDF5 link", get_link_info, parent.get(), part.c_str(), &link,
+                 H5P_DEFAULT);
         if (link.type != H5L_TYPE_HARD) {
             throw std::out_of_range("No such HDF5 object");
         }
@@ -475,9 +456,11 @@ std::variant<H5Group, H5Dataset> H5Group::at(const std::string& path) const {
         current_name += part;
         const auto type = object_type(parent.get(), part.c_str());
         if (type == H5O_TYPE_GROUP) {
-            parent = H5GroupHandle(H5Gopen2(parent.get(), part.c_str(), H5P_DEFAULT));
+            parent = H5GroupHandle(h5_check(group_error, H5Gopen2, parent.get(), part.c_str(),
+                                           H5P_DEFAULT));
         } else if (type == H5O_TYPE_DATASET && i + 1 == parts.size()) {
-            H5DatasetHandle dataset(H5Dopen2(parent.get(), part.c_str(), H5P_DEFAULT));
+            H5DatasetHandle dataset(h5_check("Error opening HDF5 dataset", H5Dopen2, parent.get(),
+                                             part.c_str(), H5P_DEFAULT));
             return H5Dataset(std::move(dataset), std::move(current_name), writable());
         } else {
             throw std::out_of_range("No such HDF5 object");
@@ -491,14 +474,8 @@ H5Group H5Group::create_group(const std::string& path) const {
     const auto [parent, child] = creation_parent(*this, path);
     auto full_path = child_path(parent.name(), child);
     const auto properties = utf8_properties(child, H5P_LINK_CREATE);
-    hid_t group;
-    H5E_BEGIN_TRY {
-        group = H5Gcreate2(parent.id(), child.c_str(), properties ? properties.get() : H5P_DEFAULT,
-                           H5P_DEFAULT, H5P_DEFAULT);
-    } H5E_END_TRY;
-    if (group < 0) {
-        throw std::runtime_error("Error creating HDF5 group");
-    }
+    const auto group = h5_check("Error creating HDF5 group", H5Gcreate2, parent.id(), child.c_str(),
+                                properties ? properties.get() : H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
     return H5Group(H5GroupHandle(group), std::move(full_path), writable());
 }
 
@@ -508,69 +485,46 @@ H5Dataset H5Group::create_dataset(const std::string& path, hid_t datatype,
     const auto count = validate_write_buffer(datatype, shape, buffer);
     const auto [parent, child] = creation_parent(*this, path);
     auto full_path = child_path(parent.name(), child);
-    const auto exists = H5Lexists(parent.id(), child.c_str(), H5P_DEFAULT);
-    if (exists < 0) {
-        throw std::runtime_error("Error checking HDF5 link");
-    }
+    const auto exists = h5_check("Error checking HDF5 link", H5Lexists, parent.id(), child.c_str(),
+                                 H5P_DEFAULT);
     if (exists > 0) {
         throw std::runtime_error("HDF5 link already exists");
     }
     const auto space = fixed_dataspace(shape);
     const auto properties = utf8_properties(child, H5P_LINK_CREATE);
 
-    hid_t dataset;
-    H5E_BEGIN_TRY {
-        dataset = H5Dcreate_anon(parent.id(), datatype, space.get(), H5P_DEFAULT, H5P_DEFAULT);
-    } H5E_END_TRY;
-    if (dataset < 0) {
-        throw std::runtime_error("Error creating HDF5 dataset");
-    }
+    const auto dataset = h5_check("Error creating HDF5 dataset", H5Dcreate_anon, parent.id(),
+                                  datatype, space.get(), H5P_DEFAULT, H5P_DEFAULT);
     H5DatasetHandle created(dataset);
 
     // Link only after the initial write succeeds, so failures leave no partial dataset.
     if (count != 0) {
-        herr_t status;
-        H5E_BEGIN_TRY {
-            status = H5Dwrite(created.get(), datatype, H5S_ALL, H5S_ALL, H5P_DEFAULT, buffer);
-        } H5E_END_TRY;
-        if (status < 0) {
-            throw std::runtime_error("Error writing HDF5 dataset");
-        }
+        h5_check("Error writing HDF5 dataset", H5Dwrite, created.get(), datatype, H5S_ALL, H5S_ALL,
+                 H5P_DEFAULT, buffer);
     }
-    herr_t status;
-    H5E_BEGIN_TRY {
-        status = H5Olink(created.get(), parent.id(), child.c_str(),
-                         properties ? properties.get() : H5P_DEFAULT, H5P_DEFAULT);
-    } H5E_END_TRY;
-    if (status < 0) {
-        throw std::runtime_error("Error linking HDF5 dataset");
-    }
+    h5_check("Error linking HDF5 dataset", H5Olink, created.get(), parent.id(), child.c_str(),
+             properties ? properties.get() : H5P_DEFAULT, H5P_DEFAULT);
     return H5Dataset(std::move(created), std::move(full_path), writable());
 }
 
 std::string H5Group::identity() const {
 #if H5_VERSION_GE(1, 12, 0)
     H5O_info2_t info;
-    if (H5Oget_info3(id(), &info, H5O_INFO_BASIC) < 0) {
-        throw std::runtime_error("Error identifying HDF5 group");
-    }
+    h5_check("Error identifying HDF5 group", H5Oget_info3, id(), &info, H5O_INFO_BASIC);
     char* value = nullptr;
-    const auto status = H5Otoken_to_str(id(), &info.token, &value);
+    const auto status = h5_call(H5Otoken_to_str, id(), &info.token, &value);
     const std::unique_ptr<char, decltype(&H5free_memory)> token(value, H5free_memory);
     if (status < 0 || !token) {
-        throw std::runtime_error("Error identifying HDF5 group token");
+        throw h5_error("Error identifying HDF5 group token");
     }
     return token.get();
 #else
     H5O_info_t info;
 #if H5_VERSION_GE(1, 10, 3)
-    const auto status = H5Oget_info2(id(), &info, H5O_INFO_BASIC);
+    h5_check("Error identifying HDF5 group", H5Oget_info2, id(), &info, H5O_INFO_BASIC);
 #else
-    const auto status = H5Oget_info(id(), &info);
+    h5_check("Error identifying HDF5 group", H5Oget_info, id(), &info);
 #endif
-    if (status < 0) {
-        throw std::runtime_error("Error identifying HDF5 group");
-    }
     return std::to_string(info.addr);
 #endif
 }
@@ -585,9 +539,8 @@ hsize_t H5Group::nlinks() const {
 
 bool H5Group::tracks_link_creation_order() const {
     unsigned flags;
-    if (H5Pget_link_creation_order(creation_plist().get(), &flags) < 0) {
-        throw std::runtime_error("Error reading HDF5 link creation order flags");
-    }
+    h5_check("Error reading HDF5 link creation order flags", H5Pget_link_creation_order,
+             creation_plist().get(), &flags);
     return (flags & H5P_CRT_ORDER_TRACKED) != 0;
 }
 
@@ -610,8 +563,9 @@ std::optional<std::vector<hsize_t>> H5Dataset::chunks() const {
         return std::nullopt;
     }
     std::vector<hsize_t> dimensions(H5S_MAX_RANK);
-    const auto rank = H5Pget_chunk(plist.get(), H5S_MAX_RANK, dimensions.data());
-    if (rank < 0 || rank > H5S_MAX_RANK) {
+    const auto rank = h5_check("Error reading HDF5 chunk dimensions", H5Pget_chunk, plist.get(),
+                                H5S_MAX_RANK, dimensions.data());
+    if (rank > H5S_MAX_RANK) {
         throw std::runtime_error("Error reading HDF5 chunk dimensions");
     }
     dimensions.resize(rank);
@@ -619,32 +573,30 @@ std::optional<std::vector<hsize_t>> H5Dataset::chunks() const {
 }
 
 hsize_t H5Dataset::storage_size() const {
-    const auto size = H5Dget_storage_size(id());
+    const auto size = h5_call(H5Dget_storage_size, id());
     if (size == 0 && H5Eget_num(H5E_DEFAULT) > 0) {
-        throw std::runtime_error("Error reading HDF5 dataset storage size");
+        throw h5_error("Error reading HDF5 dataset storage size");
     }
     return size;
 }
 
 H5Type H5Dataset::dtype() const {
     auto type = open_datatype();
-    const auto committed = H5Tcommitted(type.get());
-    if (committed < 0) {
-        throw std::runtime_error("Error identifying HDF5 dataset datatype");
-    }
+    const auto committed = h5_check("Error identifying HDF5 dataset datatype", H5Tcommitted,
+                                     type.get());
     if (committed) {
         // A transient copy allows the file to close while the datatype is still in use.
-        return H5Type(H5Tcopy(type.get()));
+        return H5Type(h5_check("Error copying HDF5 dataset datatype", H5Tcopy, type.get()));
     }
     return H5Type(type.release());
 }
 
 H5DatatypeHandle H5Dataset::open_datatype() const {
-    return H5DatatypeHandle(H5Dget_type(id()));
+    return H5DatatypeHandle(h5_check("Error opening HDF5 dataset datatype", H5Dget_type, id()));
 }
 
 H5DataspaceHandle H5Dataset::open_dataspace() const {
-    return H5DataspaceHandle(H5Dget_space(id()));
+    return H5DataspaceHandle(h5_check("Error opening HDF5 dataset dataspace", H5Dget_space, id()));
 }
 
 void H5Dataset::read(hid_t memory_type, void* buffer, hid_t transfer) const {
@@ -653,8 +605,8 @@ void H5Dataset::read(hid_t memory_type, void* buffer, hid_t transfer) const {
 
 void H5Dataset::read(hid_t memory_type, void* buffer, hid_t memory_space,
                      hid_t file_space, hid_t transfer) const {
-    if (H5Dread(id(), memory_type, memory_space, file_space, transfer, buffer) < 0) {
-        throw std::runtime_error("Error reading HDF5 dataset " + name());
+    if (h5_call(H5Dread, id(), memory_type, memory_space, file_space, transfer, buffer) < 0) {
+        throw h5_error("Error reading HDF5 dataset " + name());
     }
 }
 

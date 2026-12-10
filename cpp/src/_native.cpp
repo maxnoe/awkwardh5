@@ -22,6 +22,9 @@ namespace awkwardh5 {
 namespace {
 
 using detail::decode_string;
+using detail::h5_call;
+using detail::h5_check;
+using detail::h5_error;
 using detail::unpad_string;
 
 py::list decode_names(const std::vector<std::string>& names) {
@@ -55,7 +58,8 @@ hid_t numeric_storage_type(const py::dtype& dtype) {
         if (dtype.kind() == type.kind && dtype.itemsize() == type.size) {
             const auto order = dtype.byteorder();
             const bool big_endian = order == '>' ||
-                (order == '=' && H5Tget_order(H5T_NATIVE_UINT16) == H5T_ORDER_BE);
+                (order == '=' && h5_check("Error reading HDF5 datatype byte order", H5Tget_order,
+                                          H5T_NATIVE_UINT16) == H5T_ORDER_BE);
             return big_endian ? type.big_endian : type.little_endian;
         }
     }
@@ -249,9 +253,7 @@ struct AttributeSpace {
 };
 
 void read_attribute_buffer(hid_t attribute, hid_t type, void* buffer) {
-    if (H5Aread(attribute, type, buffer) < 0) {
-        throw std::runtime_error("Error reading HDF5 attribute");
-    }
+    h5_check("Error reading HDF5 attribute", H5Aread, attribute, type, buffer);
 }
 
 py::object read_numeric_attribute(hid_t attribute, const detail::NativeNumericType& type,
@@ -281,10 +283,7 @@ struct VariableStrings {
 
 py::object read_string_attribute(hid_t attribute, hid_t type, const AttributeSpace& space) {
     py::list values;
-    const auto variable = H5Tis_variable_str(type);
-    if (variable < 0) {
-        throw std::runtime_error("Error identifying HDF5 string type");
-    }
+    const auto variable = h5_check("Error identifying HDF5 string type", H5Tis_variable_str, type);
     if (variable) {
         space.check_buffer_size(sizeof(char*));
         VariableStrings buffer{std::vector<char*>(space.size, nullptr)};
@@ -295,11 +294,12 @@ py::object read_string_attribute(hid_t attribute, hid_t type, const AttributeSpa
             values.append(decode_string(value == nullptr ? "" : value));
         }
     } else {
-        const auto width = H5Tget_size(type);
-        const auto padding = H5Tget_strpad(type);
-        if (width == 0 || padding == H5T_STR_ERROR) {
-            throw std::runtime_error("Error identifying HDF5 fixed string type");
+        constexpr auto context = "Error identifying HDF5 fixed string type";
+        const auto width = h5_call(H5Tget_size, type);
+        if (width == 0) {
+            throw h5_error(context);
         }
+        const auto padding = h5_check(context, H5Tget_strpad, type);
         space.check_buffer_size(width);
         std::vector<char> buffer(static_cast<size_t>(space.size) * width);
         if (space.size > 0) {
@@ -318,23 +318,23 @@ py::object read_string_attribute(hid_t attribute, hid_t type, const AttributeSpa
 }
 
 py::object read_attribute(hid_t attribute) {
-    const H5DataspaceHandle dataspace(H5Aget_space(attribute));
+    const H5DataspaceHandle dataspace(h5_check("Error opening HDF5 attribute dataspace", H5Aget_space,
+                                               attribute));
     const auto shape = detail::dataspace_shape(dataspace.get());
     if (!shape) {
         return py::none();
     }
-    AttributeSpace space{{}, H5Sget_simple_extent_npoints(dataspace.get())};
-    if (space.size < 0) {
-        throw std::runtime_error("Error reading HDF5 attribute dataspace");
-    }
+    AttributeSpace space{{}, h5_check("Error reading HDF5 attribute dataspace",
+                                       H5Sget_simple_extent_npoints, dataspace.get())};
     for (const auto extent : *shape) {
         if (extent > static_cast<hsize_t>(PY_SSIZE_T_MAX)) {
             throw std::overflow_error("HDF5 attribute dimension is too large");
         }
         space.dimensions.push_back(static_cast<py::ssize_t>(extent));
     }
-    const H5DatatypeHandle type(H5Aget_type(attribute));
-    if (H5Tget_class(type.get()) == H5T_STRING) {
+    const H5DatatypeHandle type(h5_check("Error opening HDF5 attribute datatype", H5Aget_type,
+                                         attribute));
+    if (h5_check("Error identifying HDF5 datatype class", H5Tget_class, type.get()) == H5T_STRING) {
         return read_string_attribute(attribute, type.get(), space);
     }
     if (const auto numeric = detail::native_numeric_type(type.get())) {
@@ -345,12 +345,12 @@ py::object read_attribute(hid_t attribute) {
 }
 
 H5DatatypeHandle attribute_string_type(size_t width, bool utf8) {
-    H5DatatypeHandle type(H5Tcopy(H5T_C_S1));
+    constexpr auto context = "Error creating HDF5 attribute string datatype";
+    H5DatatypeHandle type(h5_check(context, H5Tcopy, H5T_C_S1));
     const auto padding = width == H5T_VARIABLE ? H5T_STR_NULLTERM : H5T_STR_NULLPAD;
-    if (H5Tset_size(type.get(), width) < 0 || H5Tset_strpad(type.get(), padding) < 0 ||
-        H5Tset_cset(type.get(), utf8 ? H5T_CSET_UTF8 : H5T_CSET_ASCII) < 0) {
-        throw std::runtime_error("Error creating HDF5 attribute string datatype");
-    }
+    h5_check(context, H5Tset_size, type.get(), width);
+    h5_check(context, H5Tset_strpad, type.get(), padding);
+    h5_check(context, H5Tset_cset, type.get(), utf8 ? H5T_CSET_UTF8 : H5T_CSET_ASCII);
     return type;
 }
 
@@ -453,12 +453,22 @@ void bind_object_metadata(py::class_<Object>& binding) {
 
 h5_version_t get_hd5_version() {
     h5_version_t version;
-    H5get_libversion(&std::get<0>(version), &std::get<1>(version), &std::get<2>(version));
+    h5_check("Error reading HDF5 library version", H5get_libversion, &std::get<0>(version),
+             &std::get<1>(version), &std::get<2>(version));
     return version;
 }
 
 PYBIND11_MODULE(_native, module) {
   module.doc() = "Internal extension module for awkwardh5.";
+
+  py::register_local_exception_translator([](std::exception_ptr error) {
+      try {
+          std::rethrow_exception(error);
+      } catch (const detail::H5Error& native_error) {
+          // HDF5 error descriptions can include filenames containing arbitrary bytes.
+          PyErr_SetObject(PyExc_RuntimeError, decode_string(native_error.what()).ptr());
+      }
+  });
 
   module.def("get_hdf5_version", &get_hd5_version, py::doc("Get HDF5 library version"));
 

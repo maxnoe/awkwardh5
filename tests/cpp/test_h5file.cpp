@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include "awkwardh5/h5file.h"
 #include "test_utils.h"
 
@@ -84,6 +85,22 @@ TEST_CASE("H5Dataset reads all values into the requested memory type") {
     std::array<std::int32_t, 10> values{};
     dataset.read(H5T_NATIVE_INT32, values.data());
     CHECK(values == std::array<std::int32_t, 10>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
+}
+
+TEST_CASE("H5Dataset reports the HDF5 stack when a read fails") {
+    H5File file;
+    file.open(test_data() + "/simple.h5");
+    const auto child = file.root().at("data");
+    const auto& dataset = std::get<H5Dataset>(child);
+    const auto file_space = dataset.open_dataspace();
+    const awkwardh5::H5DataspaceHandle memory_space(H5Screate(H5S_SCALAR));
+    std::int32_t value{};
+
+    using Catch::Matchers::ContainsSubstring;
+    CHECK_THROWS_WITH(
+        dataset.read(H5T_NATIVE_INT32, &value, memory_space.get(), file_space.get()),
+        ContainsSubstring("Error reading HDF5 dataset /data") && ContainsSubstring("H5Dread")
+            && ContainsSubstring("different number of elements selected"));
 }
 
 TEST_CASE("H5File exposes group and dataset creation metadata") {

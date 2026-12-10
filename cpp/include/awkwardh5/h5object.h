@@ -83,7 +83,8 @@ protected:
     hid_t id() const { return handle_.get(); }
 
     H5PropertyListHandle creation_plist() const {
-        return H5PropertyListHandle(GetCreatePlist(id()));
+        return H5PropertyListHandle(
+            detail::h5_check("Error opening HDF5 creation properties", GetCreatePlist, id()));
     }
 
 private:

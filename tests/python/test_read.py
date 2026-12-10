@@ -7,6 +7,22 @@ import tables
 from awkwardh5 import File
 
 
+def test_read_missing_external_storage_reports_hdf5_stack(tmp_path, capfd):
+    path = tmp_path / "dataset.h5"
+    external = tmp_path / "missing.raw"
+    with h5py.File(path, "w") as file:
+        file.create_dataset("data", (1,), dtype="i8", external=[(str(external), 0, 8)])
+
+    with File(path) as file:
+        with pytest.raises(RuntimeError, match="Error reading HDF5 dataset /data") as error:
+            file["data"].read()
+
+    message = str(error.value)
+    assert "H5Dread" in message
+    assert "external raw data file" in message
+    assert capfd.readouterr().err == ""
+
+
 @pytest.mark.parametrize("code", ["i1", "i2", "i4", "i8", "u1", "u2", "u4", "u8", "f4", "f8"])
 def test_read_numeric_preserves_shape_and_dtype(tmp_path, code):
     path = tmp_path / "numeric.h5"

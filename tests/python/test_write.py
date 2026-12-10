@@ -1,3 +1,7 @@
+import os
+import re
+import traceback
+
 import awkward as ak
 import h5py
 import numpy as np
@@ -69,6 +73,71 @@ def test_file_modes_update_and_truncate(tmp_path):
 
     with h5py.File(path) as file:
         assert list(file) == ["replacement"]
+
+
+def test_update_of_open_read_only_file_reports_hdf5_stack(tmp_path, capfd):
+    path = tmp_path / "read_only.h5"
+    with File(path, mode="w"):
+        pass
+
+    with File(path):
+        with pytest.raises(OSError, match="Error opening file") as error:
+            File(path, mode="r+")
+
+    message = str(error.value)
+    assert repr(str(path)) in message.splitlines()[0]
+    assert re.search(r"\bH5Fopen\b[^\n]*H5F\.c:\d+", message)
+    assert "already open for read-only" in message
+    assert isinstance(error.value.__context__, RuntimeError)
+    rendered = "".join(traceback.format_exception(error.value))
+    assert "Traceback (most recent call last)" in rendered
+    assert rendered.count("HDF5 error stack:") == 1
+    assert rendered.count("already open for read-only") == 1
+    assert "OSError: Error opening file" in rendered
+    assert capfd.readouterr().err == ""
+
+
+def test_open_invalid_hdf5_file_reports_hdf5_stack(tmp_path, capfd):
+    path = tmp_path / "invalid.h5"
+    path.write_text("plain text", encoding="utf-8")
+
+    with pytest.raises(OSError, match="Error opening file") as error:
+        File(path)
+
+    message = str(error.value)
+    assert "H5Fopen" in message
+    assert "file signature not found" in message
+    assert capfd.readouterr().err == ""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX paths may contain undecodable bytes")
+def test_missing_path_with_undecodable_byte_reports_hdf5_stack(tmp_path, capfd):
+    path = tmp_path / "missing_\udcff.h5"
+
+    with pytest.raises(OSError, match="Error opening file") as error:
+        File(path)
+
+    message = str(error.value)
+    assert repr(str(path)) in message.splitlines()[0]
+    assert "H5Fopen" in message
+    assert capfd.readouterr().err == ""
+
+
+def test_create_existing_group_reports_hdf5_stack(tmp_path, capfd):
+    with File(tmp_path / "groups.h5", mode="w") as file:
+        file.create_group("existing")
+        with pytest.raises(OSError, match="Error creating HDF5 group") as error:
+            file.create_group("existing")
+
+        message = str(error.value)
+        assert "H5Gcreate2" in message
+        assert "name already exists" in message
+        rendered = "".join(traceback.format_exception(error.value))
+        assert rendered.count("HDF5 error stack:") == 1
+        with pytest.raises(KeyError, match="missing"):
+            file["missing"]
+
+    assert capfd.readouterr().err == ""
 
 
 def test_read_only_mode_with_another_writable_handle(tmp_path):

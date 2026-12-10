@@ -24,6 +24,11 @@ _SZIP_EC = 4
 _SZIP_NN = 32
 
 
+def _hdf5_os_error(error, name):
+    operation, newline, stack = str(error).partition("\n")
+    return OSError(f"{operation}: {name!r}{newline}{stack}")
+
+
 class _AttributeKeysView(KeysView):
     def __repr__(self):
         return f"dict_keys({list(iter(self))!r})"
@@ -50,7 +55,7 @@ class _Attributes(Mapping):
         try:
             _write_attribute(self._node, encoded, values)
         except RuntimeError as error:
-            raise OSError(f"{error}: {name!r}") from error
+            raise _hdf5_os_error(error, name) from None
 
     def __iter__(self):
         return iter(self._node.attribute_names())
@@ -412,7 +417,7 @@ class Group(_Object):
         try:
             return Group(self._node.create_group(encoded))
         except RuntimeError as error:
-            raise OSError(f"{error}: {path!r}") from error
+            raise _hdf5_os_error(error, path) from None
 
     def create_dataset(self, path, data):
         """Create a fixed-size dataset from integer or floating-point data."""
@@ -423,7 +428,7 @@ class Group(_Object):
         try:
             return Dataset(self._node.create_dataset(encoded, values))
         except RuntimeError as error:
-            raise OSError(f"{error}: {path!r}") from error
+            raise _hdf5_os_error(error, path) from None
 
     def walk(self):
         """Yield this group and its descendants in depth-first order."""
@@ -455,7 +460,7 @@ class File:
         try:
             self._file = _native._File(os.fsencode(path), mode)
         except RuntimeError as error:
-            raise OSError(f"{error}: {path!r}") from error
+            raise _hdf5_os_error(error, path) from None
         self._path = os.fsdecode(path)
         self._mode = mode
 
