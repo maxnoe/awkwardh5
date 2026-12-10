@@ -2,7 +2,6 @@
 #define AWKWARDH5_H5FILE_H
 
 #include "awkwardh5/h5object.h"
-#include <utility>
 #include <string>
 
 #include <H5Fpublic.h>
@@ -18,14 +17,8 @@ public:
     H5File(const H5File& other) = delete;
     H5File& operator=(const H5File& other) = delete;
 
-    H5File(H5File&& other) noexcept : handle_(std::exchange(other.handle_, H5FileHandle())) {}
-
-    H5File& operator=(H5File&& other) noexcept {
-        if (this != &other) {
-            handle_ = std::exchange(other.handle_, H5FileHandle());
-        }
-        return *this;
-    }
+    H5File(H5File&&) noexcept = default;
+    H5File& operator=(H5File&&) noexcept = default;
 
     void open(const std::string& path, unsigned int flags = H5F_ACC_RDONLY);
     void close();

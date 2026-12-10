@@ -3,6 +3,7 @@
 #include <H5Ipublic.h>
 #include <H5Ppublic.h>
 #include <stdexcept>
+#include <utility>
 
 namespace awkwardh5 {
 
