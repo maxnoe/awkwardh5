@@ -450,16 +450,26 @@ py::object buffered_element_layout(const Layouts& layouts, const ElementType& ty
     return layouts.regular(std::move(content), type.shape);
 }
 
+py::object read_numeric_elements(const Layouts& layouts, const DatasetReader& reader,
+                                 const ElementType& type, const ElementType& memory_type,
+                                 size_t count) {
+    const auto width = memory_type.width();
+    auto data = numeric_buffer(*type.numeric, checked_product(count, type.elements_per_value));
+    if (width != checked_product(type.elements_per_value, data.itemsize())) {
+        throw std::runtime_error("Invalid HDF5 memory datatype size");
+    }
+    if (count != 0) {
+        reader.read(memory_type.id(), data.mutable_data());
+    }
+    return layouts.regular(layouts.numeric(data), type.shape);
+}
+
 py::object read_elements(const Layouts& layouts, const DatasetReader& reader,
                          const ElementType& type, size_t count) {
-    const auto width = type.width();
     if (type.numeric) {
-        auto data = numeric_buffer(*type.numeric, checked_product(count, type.elements_per_value));
-        if (count != 0) {
-            reader.read(type.id(), data.mutable_data());
-        }
-        return layouts.regular(layouts.numeric(data), type.shape);
+        return read_numeric_elements(layouts, reader, type, type, count);
     }
+    const auto width = type.width();
     std::vector<char> values(checked_product(count, width));
     VariableLengthMemory memory(count != 0 && type.contains_vlen);
     if (count != 0) {
@@ -483,7 +493,20 @@ py::object read_flat_layout(const Layouts& layouts, const DatasetReader& reader,
         case H5T_VLEN:
             return read_elements(layouts, reader, element_type(std::move(type)), count);
         case H5T_COMPOUND: {
-            auto result = read_elements(layouts, reader, compound_type(type.get(), fields), count);
+            const auto record = compound_type(type.get(), fields);
+            if (fields && record.fields.size() == 1) {
+                const auto& member = record.fields.front();
+                if (member.type.numeric && member.offset == 0) {
+                    // The one-member memory compound writes consecutive numeric values.
+                    auto column = read_numeric_elements(layouts, reader, member.type, record, count);
+                    if (single_field) {
+                        return column;
+                    }
+                    return layouts.contents.attr("RecordArray")(
+                        py::make_tuple(column), py::make_tuple(detail::decode_string(member.name)), count);
+                }
+            }
+            auto result = read_elements(layouts, reader, record, count);
             if (single_field) {
                 return result.attr("content")(0);
             }

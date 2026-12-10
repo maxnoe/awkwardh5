@@ -290,6 +290,7 @@ def test_read_compound_with_fixed_size_arrays(tmp_path):
         records = dataset.read()
         projected = dataset.read((slice(None), slice(1, None)), fields=["labels", "matrix"])
         indexed = dataset[1, ::2, "matrix"]
+        single_field_records = dataset.read((slice(None), slice(None, None, 2)), fields=["matrix"])
         empty = dataset.read((slice(None), slice(0, 0)), fields="matrix")
         scalar = file["scalar"].read(fields="matrix")
 
@@ -307,6 +308,9 @@ def test_read_compound_with_fixed_size_arrays(tmp_path):
     assert ak.to_list(projected.labels) == [row[1:] for row in labels]
     np.testing.assert_array_equal(ak.to_numpy(projected.matrix), matrices[:, 1:])
     np.testing.assert_array_equal(ak.to_numpy(indexed), matrices[1, ::2])
+    assert str(ak.type(single_field_records)) == "2 * 2 * {matrix: 2 * 3 * float32}"
+    assert ak.to_numpy(single_field_records.matrix).dtype == np.dtype("f4")
+    np.testing.assert_array_equal(ak.to_numpy(single_field_records.matrix), matrices[:, ::2])
     assert str(ak.type(empty)) == "2 * 0 * 2 * 3 * float32"
     assert ak.to_list(empty) == [[], []]
     assert str(ak.type(scalar)) == "1 * 2 * 3 * float32"
