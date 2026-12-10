@@ -147,16 +147,16 @@ py::array_t<int64_t> list_offsets(size_t count, SizeAt size_at) {
     return offsets;
 }
 
-template <typename StringAt>
-py::object string_layout(const Layouts& layouts, size_t count, StringAt string_at) {
-    const auto offsets = list_offsets(count, [&](size_t i) { return string_at(i).size(); });
+template <typename DataAt, typename SizeOf>
+py::object string_layout(const Layouts& layouts, size_t count, DataAt data_at, SizeOf size_of) {
+    const auto offsets = list_offsets(count, [&](size_t i) { return size_of(data_at(i)); });
     const auto* positions = offsets.data();
     py::array_t<uint8_t> bytes(static_cast<py::ssize_t>(positions[count]));
     auto* data = bytes.mutable_data();
     for (size_t i = 0; i < count; ++i) {
-        const auto value = string_at(i);
-        if (!value.empty()) {
-            std::memcpy(data + positions[i], value.data(), value.size());
+        const auto size = positions[i + 1] - positions[i];
+        if (size != 0) {
+            std::memcpy(data + positions[i], data_at(i), size);
         }
     }
     const auto characters = layouts.contents.attr("NumpyArray")(
@@ -437,14 +437,17 @@ py::object buffered_element_layout(const Layouts& layouts, const ElementType& ty
             return value;
         });
     } else if (type.variable_string) {
-        content = string_layout(layouts, elements, [&](size_t i) -> std::string_view {
+        const auto data_at = [&](size_t i) {
             const char* value;
             std::memcpy(&value, element_at(i), sizeof(value));
-            return value == nullptr ? "" : value;
+            return value;
+        };
+        content = string_layout(layouts, elements, data_at, [](const char* value) {
+            return value == nullptr ? 0 : std::strlen(value);
         });
     } else {
-        content = string_layout(layouts, elements, [&](size_t i) {
-            return detail::unpad_string({element_at(i), type.element_width}, type.padding);
+        content = string_layout(layouts, elements, element_at, [&](const char* value) {
+            return detail::unpad_string({value, type.element_width}, type.padding).size();
         });
     }
     return layouts.regular(std::move(content), type.shape);
