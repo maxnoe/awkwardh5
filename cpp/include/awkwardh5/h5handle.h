@@ -61,10 +61,19 @@ public:
 
     void close() {
         if (id_ >= 0) {
-            hid_t old = std::exchange(id_, H5I_INVALID_HID);
-            if (CloseFn(old) < 0) {
+            if (CloseFn(id_) < 0) {
+                // Some HDF5 close functions can invalidate the ID even on error.
+                const auto errors = H5Eget_current_stack();
+                const auto valid = H5Iis_valid(id_);
+                if (errors >= 0) {
+                    H5Eset_current_stack(errors);
+                }
+                if (valid == 0) {
+                    id_ = H5I_INVALID_HID;
+                }
                 throw std::runtime_error("Error closing file");
             }
+            id_ = H5I_INVALID_HID;
         }
     }
 
