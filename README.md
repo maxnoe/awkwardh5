@@ -202,6 +202,10 @@ Implementation plan:
   - [X] Nested compounds
   - [X] Variable length string and numeric array data types as members in compound types
 
-- [ ] Expand to cover writing of these simple structures
+- [ ] Add write support. See the [detailed implementation plan](AGENTS.md#write-support).
 
-- [ ] Expand to cover writing of these more complex features
+  - [ ] Create files, groups, and fixed-size numeric datasets.
+  - [ ] Write attributes on files, groups, and datasets.
+  - [ ] Create appendable tables and append batches, including concurrent writes to different datasets in the same file.
+  - [ ] Buffer small appends per dataset and flush in chunk-aware batches.
+  - [ ] Write nested records, fixed-size arrays, and variable-length fields.
