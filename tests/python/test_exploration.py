@@ -147,7 +147,7 @@ def test_read_attributes(hdf5_path):
             attrs["absent"]
         with pytest.raises((KeyError, ValueError)):
             attrs["title\0suffix"]
-        with pytest.raises(TypeError):
+        with pytest.raises(OSError):
             attrs["title"] = "new title"
 
         group_attrs = file["measurements"].attrs

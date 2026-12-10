@@ -24,6 +24,8 @@ std::vector<std::string> attribute_names(hid_t object);
 hsize_t attribute_count(hid_t object);
 bool attribute_exists(hid_t object, const std::string& name);
 H5AttributeHandle open_attribute(hid_t object, const std::string& name);
+void write_attribute(hid_t object, const std::string& name, hid_t datatype,
+                     const std::vector<hsize_t>& shape, const void* buffer);
 std::optional<std::vector<hsize_t>> dataspace_shape(hid_t space, bool maximum = false);
 std::vector<H5Filter> filters(hid_t plist);
 bool tracks_attribute_creation_order(hid_t plist);
@@ -51,6 +53,13 @@ public:
         return detail::open_attribute(id(), name);
     }
 
+    // The buffer holds the full attribute in row-major order and in the given datatype.
+    void write_attribute(const std::string& name, hid_t datatype,
+                         const std::vector<hsize_t>& shape, const void* buffer) const {
+        require_writable();
+        detail::write_attribute(id(), name, datatype, shape, buffer);
+    }
+
     std::vector<H5Filter> filters() const {
         return detail::filters(creation_plist().get());
     }
@@ -60,8 +69,16 @@ public:
     }
 
 protected:
-    H5Object(Handle handle, std::string name)
-        : handle_(std::move(handle)), name_(std::move(name)) {}
+    H5Object(Handle handle, std::string name, bool writable)
+        : handle_(std::move(handle)), name_(std::move(name)), writable_(writable) {}
+
+    bool writable() const { return writable_; }
+
+    void require_writable() const {
+        if (!writable()) {
+            throw std::runtime_error("HDF5 file is read-only");
+        }
+    }
 
     hid_t id() const { return handle_.get(); }
 
@@ -72,6 +89,7 @@ protected:
 private:
     Handle handle_;
     std::string name_;
+    bool writable_;
 };
 
 class H5Dataset : public H5Object<H5DatasetHandle, H5Dget_create_plist> {
@@ -110,10 +128,7 @@ public:
     bool tracks_link_creation_order() const;
 
 private:
-    H5Group(H5GroupHandle handle, std::string name, bool writable)
-        : H5Object(std::move(handle), std::move(name)), writable_(writable) {}
-
-    bool writable_;
+    using H5Object::H5Object;
     friend class H5File;
 };
 

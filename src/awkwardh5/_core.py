@@ -2,8 +2,9 @@ import operator
 import os
 from collections.abc import KeysView, Mapping, Sequence, ValuesView
 from math import prod
+from numbers import Integral
 
-from numpy import asarray, bool_
+from numpy import asarray, bool_, ndarray
 from numpy.ma import is_masked
 
 from . import _native
@@ -40,6 +41,16 @@ class _Attributes(Mapping):
 
     def __getitem__(self, name):
         return self._node.read_attribute(str.encode(name, "utf-8", "surrogateescape"))
+
+    def __setitem__(self, name, value):
+        encoded = str.encode(name, "utf-8", "surrogateescape")
+        if not encoded or b"\0" in encoded:
+            raise ValueError("Attribute names must be nonempty and cannot contain NUL")
+        values = _attribute_array(value)
+        try:
+            _write_attribute(self._node, encoded, values)
+        except RuntimeError as error:
+            raise OSError(f"{error}: {name!r}") from error
 
     def __iter__(self):
         return iter(self._node.attribute_names())
@@ -88,7 +99,7 @@ class _Object:
 
     @property
     def attrs(self):
-        """Read-only mapping of HDF5 attributes."""
+        """HDF5 attributes, with assignment available on writable files."""
         return _Attributes(self._node)
 
     @property
@@ -162,8 +173,84 @@ def _has_masked_values(data):
     return is_masked(data)
 
 
+def _validate_attribute_input(value):
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            _validate_attribute_input(item)
+    elif is_masked(value):
+        raise TypeError("Attribute data must not contain masked values")
+    elif isinstance(value, (bool, bool_)) or (
+        isinstance(value, ndarray) and value.dtype.kind == "b"
+    ):
+        raise TypeError("Boolean attribute values are unsupported")
+    elif (isinstance(value, str) and "\0" in value) or (
+        isinstance(value, bytes) and b"\0" in value
+    ):
+        raise ValueError("Attribute strings cannot contain NUL")
+
+
+def _attribute_array(value):
+    _validate_attribute_input(value)
+    values = asarray(value, order="C")
+    if not isinstance(value, (list, tuple)) or not values.size:
+        return values
+
+    kind = values.dtype.kind
+    if kind in ("S", "U", "f"):
+        original = asarray(value, dtype=object)
+        if kind in ("S", "U"):
+            if any(not isinstance(item, (str, bytes)) for item in original.flat):
+                raise TypeError("String attributes require string or bytes values")
+        elif all(isinstance(item, Integral) for item in original.flat):
+            # NumPy may infer float64 for an integer sequence spanning the signed boundary.
+            minimum = min(map(int, original.flat))
+            maximum = max(map(int, original.flat))
+            if 0 <= minimum and maximum < 2**64:
+                return asarray(value, dtype="u8", order="C")
+            if -(2**63) <= minimum and maximum < 2**63:
+                return asarray(value, dtype="i8", order="C")
+            raise OverflowError("Attribute integers do not fit a single 64-bit integer datatype")
+    return values
+
+
+def _write_attribute(node, name, values):
+    kind = values.dtype.kind
+    metadata = values.dtype.metadata or {}
+    if kind in ("U", "T"):
+        encoded = [str.encode(item, "utf-8", "surrogateescape") for item in values.flat]
+        node.write_vlen_attribute(name, values.shape, encoded, True)
+        return
+    if kind != "O":
+        node.write_array_attribute(name, values, metadata.get("h5py_encoding") == "utf-8")
+        return
+
+    items = list(values.flat)
+    vlen = metadata.get("vlen")
+    if vlen is str or vlen is bytes:
+        utf8 = vlen is str
+        encoding = "utf-8" if utf8 else "ascii"
+        encoded = []
+        for item in items:
+            if isinstance(item, str):
+                item = str.encode(item, encoding, "surrogateescape")
+            if not isinstance(item, bytes):
+                raise TypeError("String attributes require string or bytes values")
+            encoded.append(item)
+        node.write_vlen_attribute(name, values.shape, encoded, utf8)
+    elif items and all(isinstance(item, str) for item in items):
+        encoded = [str.encode(item, "utf-8", "surrogateescape") for item in items]
+        node.write_vlen_attribute(name, values.shape, encoded, True)
+    elif items and all(isinstance(item, bytes) for item in items):
+        for item in items:
+            _validate_attribute_input(item)
+        width = max(1, max(map(len, items)))
+        node.write_array_attribute(name, asarray(values, dtype=f"S{width}", order="C"), False)
+    else:
+        raise TypeError("Object-dtype attributes require homogeneous string or bytes values")
+
+
 class Dataset(_Object):
-    """A read-only HDF5 dataset."""
+    """An HDF5 dataset with readable data and attributes."""
 
     @property
     def layout(self):
@@ -394,7 +481,7 @@ class File:
 
     @property
     def attrs(self):
-        """Read-only mapping of root-group attributes."""
+        """Root-group attributes, with assignment available on writable files."""
         return self.root.attrs
 
     def keys(self):

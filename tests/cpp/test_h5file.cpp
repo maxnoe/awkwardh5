@@ -175,3 +175,52 @@ TEST_CASE("H5File creates and reopens fixed-size numeric datasets") {
     file.create(path);
     CHECK(file.root().keys().empty());
 }
+
+TEST_CASE("H5Object creates and replaces attributes with a new datatype and shape") {
+    const TemporaryDirectory directory;
+    const auto path = (directory.path / "attributes.h5").string();
+    const std::int16_t version = 3;
+    const std::array<float, 4> offsets{-1.0f, 0.5f, 1.0f, 2.0f};
+    H5File file;
+    file.create(path);
+    {
+        const auto root = file.root();
+        root.write_attribute("version", H5T_NATIVE_INT16, {}, &version);
+        CHECK(root.attribute_names() == std::vector<std::string>{"version"});
+        const auto dataset = root.create_dataset("data", H5T_NATIVE_INT16, {}, &version);
+        dataset.write_attribute("offset", H5T_NATIVE_INT16, {}, &version);
+        CHECK_THROWS(dataset.write_attribute("offset", H5I_INVALID_HID, {}, &version));
+        CHECK_THROWS(dataset.write_attribute("offset", H5T_NATIVE_FLOAT, {2, 2}, nullptr));
+        {
+            const auto attribute = dataset.open_attribute("offset");
+            std::int16_t stored = 0;
+            REQUIRE(H5Aread(attribute.get(), H5T_NATIVE_INT16, &stored) >= 0);
+            CHECK(stored == version);
+        }
+        dataset.write_attribute("offset", H5T_NATIVE_FLOAT, {2, 2}, offsets.data());
+        CHECK(dataset.attribute_names() == std::vector<std::string>{"offset"});
+
+        H5File reader;
+        reader.open(path);
+        const auto child = reader.root().at("data");
+        const auto& read_only_dataset = std::get<H5Dataset>(child);
+        CHECK_THROWS(read_only_dataset.write_attribute("offset", H5T_NATIVE_INT16, {}, &version));
+    }
+    file.close();
+
+    file.open(path);
+    const auto child = file.root().at("data");
+    const auto& dataset = std::get<H5Dataset>(child);
+    CHECK(dataset.attribute_names() == std::vector<std::string>{"offset"});
+    const auto attribute = dataset.open_attribute("offset");
+    const awkwardh5::H5DatatypeHandle type(H5Aget_type(attribute.get()));
+    CHECK(H5Tequal(type.get(), H5T_NATIVE_FLOAT) > 0);
+    const awkwardh5::H5DataspaceHandle space(H5Aget_space(attribute.get()));
+    REQUIRE(H5Sget_simple_extent_ndims(space.get()) == 2);
+    std::array<hsize_t, 2> shape{};
+    REQUIRE(H5Sget_simple_extent_dims(space.get(), shape.data(), nullptr) == 2);
+    CHECK(shape == std::array<hsize_t, 2>{2, 2});
+    std::array<float, 4> stored{};
+    REQUIRE(H5Aread(attribute.get(), H5T_NATIVE_FLOAT, stored.data()) >= 0);
+    CHECK(stored == offsets);
+}

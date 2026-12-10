@@ -7,7 +7,9 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <algorithm>
 #include <array>
+#include <limits>
 #include <string_view>
 
 namespace py = pybind11;
@@ -57,8 +59,16 @@ hid_t numeric_storage_type(const py::dtype& dtype) {
             return big_endian ? type.big_endian : type.little_endian;
         }
     }
-    throw py::type_error("Dataset data must have an integer or floating-point dtype "
-                         "supported by awkwardh5");
+    throw py::type_error("Data must have an integer or floating-point dtype supported by awkwardh5");
+}
+
+std::vector<hsize_t> array_shape(const py::array& data) {
+    std::vector<hsize_t> shape;
+    shape.reserve(data.ndim());
+    for (py::ssize_t axis = 0; axis < data.ndim(); ++axis) {
+        shape.push_back(static_cast<hsize_t>(data.shape(axis)));
+    }
+    return shape;
 }
 
 H5Dataset create_dataset(const H5Group& group, const py::bytes& path, const py::array& data) {
@@ -66,12 +76,8 @@ H5Dataset create_dataset(const H5Group& group, const py::bytes& path, const py::
     if ((data.flags() & py::array::c_style) == 0) {
         throw py::value_error("Dataset data must be C-contiguous");
     }
-    std::vector<hsize_t> shape;
-    shape.reserve(data.ndim());
-    for (py::ssize_t axis = 0; axis < data.ndim(); ++axis) {
-        shape.push_back(static_cast<hsize_t>(data.shape(axis)));
-    }
-    return group.create_dataset(static_cast<std::string>(path), datatype, shape, data.data());
+    return group.create_dataset(static_cast<std::string>(path), datatype, array_shape(data),
+                                data.data());
 }
 
 py::object shape_tuple(const std::optional<std::vector<hsize_t>>& shape, bool unlimited = false) {
@@ -338,6 +344,76 @@ py::object read_attribute(hid_t attribute) {
     throw py::error_already_set();
 }
 
+H5DatatypeHandle attribute_string_type(size_t width, bool utf8) {
+    H5DatatypeHandle type(H5Tcopy(H5T_C_S1));
+    const auto padding = width == H5T_VARIABLE ? H5T_STR_NULLTERM : H5T_STR_NULLPAD;
+    if (H5Tset_size(type.get(), width) < 0 || H5Tset_strpad(type.get(), padding) < 0 ||
+        H5Tset_cset(type.get(), utf8 ? H5T_CSET_UTF8 : H5T_CSET_ASCII) < 0) {
+        throw std::runtime_error("Error creating HDF5 attribute string datatype");
+    }
+    return type;
+}
+
+template <typename Object>
+void write_array_attribute(const Object& object, const py::bytes& name, const py::array& data,
+                           bool utf8) {
+    if ((data.flags() & py::array::c_style) == 0) {
+        throw py::value_error("Attribute data must be C-contiguous");
+    }
+    const auto key = static_cast<std::string>(name);
+    const auto dtype = data.dtype();
+    const auto shape = array_shape(data);
+    if (dtype.kind() != 'S') {
+        object.write_attribute(key, numeric_storage_type(dtype), shape, data.data());
+        return;
+    }
+
+    const auto width = data.itemsize();
+    if (width <= 0) {
+        throw py::value_error("Fixed-width attribute strings require a positive width");
+    }
+    const auto* buffer = static_cast<const char*>(data.data());
+    for (py::ssize_t index = 0; index < data.size(); ++index) {
+        const std::string_view value(buffer + index * width, static_cast<size_t>(width));
+        const auto first_nul = value.find('\0');
+        const auto last_byte = value.find_last_not_of('\0');
+        if (last_byte != value.npos && first_nul < last_byte) {
+            throw py::value_error("Attribute strings cannot contain NUL");
+        }
+    }
+    const auto type = attribute_string_type(static_cast<size_t>(width), utf8);
+    object.write_attribute(key, type.get(), shape, buffer);
+}
+
+template <typename Object>
+void write_vlen_attribute(const Object& object, const py::bytes& name, const std::vector<hsize_t>& shape,
+                          const std::vector<std::string>& values, bool utf8) {
+    size_t size = 1;
+    if (std::find(shape.begin(), shape.end(), 0) != shape.end()) {
+        size = 0;
+    } else {
+        for (const auto extent : shape) {
+            if (extent > std::numeric_limits<size_t>::max() / size) {
+                throw std::overflow_error("HDF5 attribute is too large");
+            }
+            size *= extent;
+        }
+    }
+    if (size != values.size()) {
+        throw py::value_error("Attribute string count does not match its shape");
+    }
+    std::vector<const char*> buffer;
+    buffer.reserve(values.size());
+    for (const auto& value : values) {
+        if (value.find('\0') != value.npos) {
+            throw py::value_error("Attribute strings cannot contain NUL");
+        }
+        buffer.push_back(value.c_str());
+    }
+    const auto type = attribute_string_type(H5T_VARIABLE, utf8);
+    object.write_attribute(static_cast<std::string>(name), type.get(), shape, buffer.data());
+}
+
 template <typename Object>
 void bind_object_metadata(py::class_<Object>& binding) {
     binding.def_property_readonly("name", [](const Object& object) {
@@ -369,6 +445,8 @@ void bind_object_metadata(py::class_<Object>& binding) {
             throw py::error_already_set();
         }
     });
+    binding.def("write_array_attribute", &write_array_attribute<Object>);
+    binding.def("write_vlen_attribute", &write_vlen_attribute<Object>);
 }
 
 } // namespace

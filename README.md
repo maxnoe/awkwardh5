@@ -43,7 +43,7 @@ name to a `Field` with `name`, `dtype`, and a byte `offset`. For array types,
 type. For variable-length types, `itemsize` describes the HDF5 memory representation
 and value lengths vary.
 
-Files, groups, and datasets expose a read-only `attrs` mapping. Read a value by name
+Files, groups, and datasets expose an `attrs` mapping. Read a value by name
 with `node.attrs[name]`. Integer, 32- and 64-bit float, and fixed- or variable-length
 string attributes return Python scalars or NumPy arrays shaped like their HDF5
 dataspace. Null dataspaces return `None` for attribute values and dataset shapes.
@@ -176,6 +176,22 @@ array-like input. It supports signed and unsigned 8-, 16-, 32-, and 64-bit
 integers and 32- and 64-bit floats, including scalars and arrays with empty
 dimensions. NumPy inputs retain their byte order on disk.
 
+### Write attributes
+
+```python
+with File("run.h5", mode="r+") as file:
+    file.attrs["site"] = "La Palma"
+    file["events"].attrs["columns"] = ["event_id", "run_id"]
+    file["events/event_id"].attrs["offset"] = np.int64(0)
+```
+
+Assignment creates or replaces an attribute. File attributes are stored on the
+root group. Values can be scalars or arrays of supported integers, floats, or
+strings. By default, text uses variable-length UTF-8 and byte strings use
+fixed-width ASCII storage. NumPy byte-string arrays keep their declared width.
+Arrays created with `h5py.string_dtype()` keep the specified encoding and
+fixed or variable length.
+
 ## Development
 
 Building the extension requires C and C++17 compilers, CMake, Python development headers,
@@ -220,7 +236,7 @@ Implementation plan:
 
 - [X] Sliced reading, including selecting compound fields
 
-- [ ] Expand to cover reading in more complex h5 data types:
+- [X] Expand to cover reading in more complex h5 data types:
 
   - [X] Fixed-size array fields in compound types
   - [X] Standalone HDF5 array datatypes
@@ -230,7 +246,7 @@ Implementation plan:
 - [ ] Add write support. See the [detailed implementation plan](AGENTS.md#write-support).
 
   - [X] Create files, groups, and fixed-size numeric datasets.
-  - [ ] Write attributes on files, groups, and datasets.
+  - [X] Write attributes on files, groups, and datasets.
   - [ ] Create appendable tables and append batches, including concurrent writes to different datasets in the same file.
   - [ ] Buffer small appends per dataset and flush in chunk-aware batches.
   - [ ] Write nested records, fixed-size arrays, and variable-length fields.
