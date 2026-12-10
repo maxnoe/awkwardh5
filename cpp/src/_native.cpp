@@ -311,6 +311,10 @@ void bind_object_metadata(py::class_<Object>& binding) {
     binding.def("attribute_names", [](const Object& object) {
         return decode_names(object.attribute_names());
     });
+    binding.def("attribute_count", &Object::attribute_count);
+    binding.def("attribute_exists", [](const Object& object, const py::bytes& name) {
+        return object.attribute_exists(static_cast<std::string>(name));
+    });
     binding.def("read_attribute", [](const Object& object, const py::bytes& name) {
         const auto key = static_cast<std::string>(name);
         try {

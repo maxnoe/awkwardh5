@@ -21,6 +21,8 @@ struct H5Filter {
 namespace detail {
 
 std::vector<std::string> attribute_names(hid_t object);
+hsize_t attribute_count(hid_t object);
+bool attribute_exists(hid_t object, const std::string& name);
 H5AttributeHandle open_attribute(hid_t object, const std::string& name);
 std::optional<std::vector<hsize_t>> dataspace_shape(hid_t space, bool maximum = false);
 std::vector<H5Filter> filters(hid_t plist);
@@ -35,6 +37,14 @@ public:
 
     std::vector<std::string> attribute_names() const {
         return detail::attribute_names(id());
+    }
+
+    hsize_t attribute_count() const {
+        return detail::attribute_count(id());
+    }
+
+    bool attribute_exists(const std::string& name) const {
+        return detail::attribute_exists(id(), name);
     }
 
     H5AttributeHandle open_attribute(const std::string& name) const {

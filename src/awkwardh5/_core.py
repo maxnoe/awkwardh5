@@ -44,10 +44,16 @@ class _Attributes(Mapping):
         return iter(self._node.attribute_names())
 
     def __len__(self):
-        return len(self._node.attribute_names())
+        return self._node.attribute_count()
 
     def __contains__(self, name):
-        return name in self._node.attribute_names()
+        if not isinstance(name, str):
+            return False
+        try:
+            encoded = str.encode(name, "utf-8", "surrogateescape")
+        except UnicodeEncodeError:
+            return False
+        return self._node.attribute_exists(encoded)
 
     def keys(self):
         return _AttributeKeysView(self)

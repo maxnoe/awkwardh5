@@ -148,16 +148,37 @@ std::vector<std::string> attribute_names(hid_t object) {
     return output.result(status);
 }
 
-H5AttributeHandle open_attribute(hid_t object, const std::string& name) {
+hsize_t attribute_count(hid_t object) {
+#if H5_VERSION_GE(1, 12, 0)
+    H5O_info2_t info;
+    const auto status = H5Oget_info3(object, &info, H5O_INFO_NUM_ATTRS);
+#elif H5_VERSION_GE(1, 10, 3)
+    H5O_info_t info;
+    const auto status = H5Oget_info2(object, &info, H5O_INFO_NUM_ATTRS);
+#else
+    H5O_info_t info;
+    const auto status = H5Oget_info(object, &info);
+#endif
+    if (status < 0) {
+        throw std::runtime_error("Error reading HDF5 attribute count");
+    }
+    return info.num_attrs;
+}
+
+bool attribute_exists(hid_t object, const std::string& name) {
     if (name.empty() || name.find('\0') != name.npos) {
-        throw std::out_of_range("No such HDF5 attribute");
+        return false;
     }
     const auto exists = H5Aexists(object, name.c_str());
-    if (exists == 0) {
-        throw std::out_of_range("No such HDF5 attribute");
-    }
     if (exists < 0) {
         throw std::runtime_error("Error checking HDF5 attribute");
+    }
+    return exists > 0;
+}
+
+H5AttributeHandle open_attribute(hid_t object, const std::string& name) {
+    if (!attribute_exists(object, name)) {
+        throw std::out_of_range("No such HDF5 attribute");
     }
     return H5AttributeHandle(H5Aopen(object, name.c_str(), H5P_DEFAULT));
 }

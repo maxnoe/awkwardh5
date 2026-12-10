@@ -129,6 +129,10 @@ def test_read_attributes(hdf5_path):
         assert "unsupported" in attrs
         assert "unsupported" in attrs.keys()
         assert "absent" not in attrs
+        assert "" not in attrs
+        assert "title\0suffix" not in attrs
+        assert b"title" not in attrs
+        assert "\ud800" not in attrs
         assert type(attrs["title"]) is str
         assert attrs["title"] == "München"
         assert type(attrs["signed"]) is int
@@ -154,7 +158,10 @@ def test_read_attributes(hdf5_path):
         assert group_attrs["empty"].shape == (0, 3)
         assert group_attrs["empty"].dtype == np.dtype(np.int16)
         assert len(file["measurements/matrix"].attrs) == 0
-        values = file["scalar"].attrs["values"]
+        dataset_attrs = file["scalar"].attrs
+        assert len(dataset_attrs) == 1
+        assert "values" in dataset_attrs
+        values = dataset_attrs["values"]
         np.testing.assert_array_equal(values, [[1, -2], [3, 5]])
         assert values.dtype == np.dtype(np.int16)
 
