@@ -1,6 +1,8 @@
 #include "awkwardh5/h5object.h"
 
+#include <algorithm>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <string_view>
 
@@ -90,6 +92,64 @@ std::vector<std::string> path_components(std::string_view path) {
         path.remove_prefix(separator + 1);
     }
     return parts;
+}
+
+std::pair<H5Group, std::string> creation_parent(const H5Group& group, const std::string& path) {
+    const auto end = path.find_last_not_of('/');
+    if (end == path.npos || path.find('\0') != path.npos) {
+        throw std::invalid_argument("Invalid HDF5 creation path");
+    }
+    const auto separator = path.rfind('/', end);
+    const auto start = separator == path.npos ? 0 : separator + 1;
+    auto name = path.substr(start, end - start + 1);
+    if (name == ".") {
+        throw std::invalid_argument("Invalid HDF5 creation path");
+    }
+    auto parent = [&] {
+        try {
+            return group.at(start == 0 ? "." : path.substr(0, start));
+        } catch (const std::out_of_range&) {
+            throw std::runtime_error("No such HDF5 parent group");
+        }
+    }();
+    if (!std::holds_alternative<H5Group>(parent)) {
+        throw std::runtime_error("HDF5 creation parent is not a group");
+    }
+    return {std::get<H5Group>(std::move(parent)), std::move(name)};
+}
+
+std::string child_path(const std::string& parent, const std::string& name) {
+    return parent == "/" ? parent + name : parent + '/' + name;
+}
+
+H5PropertyListHandle utf8_link_properties(const std::string& name) {
+    if (std::none_of(name.begin(), name.end(), [](unsigned char byte) { return byte >= 0x80; })) {
+        return {};
+    }
+    H5PropertyListHandle properties(H5Pcreate(H5P_LINK_CREATE));
+    if (H5Pset_char_encoding(properties.get(), H5T_CSET_UTF8) < 0) {
+        throw std::runtime_error("Error setting HDF5 link encoding");
+    }
+    return properties;
+}
+
+hsize_t fixed_dataset_elements(const std::vector<hsize_t>& shape) {
+    if (shape.size() > H5S_MAX_RANK ||
+        std::find(shape.begin(), shape.end(), H5S_UNLIMITED) != shape.end()) {
+        throw std::invalid_argument("Invalid fixed HDF5 dataset shape");
+    }
+    if (std::find(shape.begin(), shape.end(), 0) != shape.end()) {
+        return 0;
+    }
+    constexpr auto max_elements = static_cast<hsize_t>(std::numeric_limits<hssize_t>::max());
+    hsize_t count = 1;
+    for (const auto extent : shape) {
+        if (count > max_elements / extent) {
+            throw std::invalid_argument("Fixed HDF5 dataset shape has too many elements");
+        }
+        count *= extent;
+    }
+    return count;
 }
 
 H5G_info_t group_info(hid_t group) {
@@ -276,7 +336,87 @@ std::variant<H5Group, H5Dataset> H5Group::at(const std::string& path) const {
             throw std::out_of_range("No such HDF5 object");
         }
     }
-    return H5Group(std::move(parent), std::move(current_name));
+    return H5Group(std::move(parent), std::move(current_name), writable_);
+}
+
+H5Group H5Group::create_group(const std::string& path) const {
+    if (!writable_) {
+        throw std::runtime_error("HDF5 file is read-only");
+    }
+    const auto [parent, child] = creation_parent(*this, path);
+    auto full_path = child_path(parent.name(), child);
+    const auto properties = utf8_link_properties(child);
+    hid_t group;
+    H5E_BEGIN_TRY {
+        group = H5Gcreate2(parent.id(), child.c_str(), properties ? properties.get() : H5P_DEFAULT,
+                           H5P_DEFAULT, H5P_DEFAULT);
+    } H5E_END_TRY;
+    if (group < 0) {
+        throw std::runtime_error("Error creating HDF5 group");
+    }
+    return H5Group(H5GroupHandle(group), std::move(full_path), writable_);
+}
+
+H5Dataset H5Group::create_dataset(const std::string& path, hid_t datatype,
+                                  const std::vector<hsize_t>& shape, const void* buffer) const {
+    if (!writable_) {
+        throw std::runtime_error("HDF5 file is read-only");
+    }
+    const auto count = fixed_dataset_elements(shape);
+    size_t width;
+    H5E_BEGIN_TRY {
+        width = H5Tget_size(datatype);
+    } H5E_END_TRY;
+    if (width == 0) {
+        throw std::invalid_argument("Invalid HDF5 dataset datatype");
+    }
+    if (count > std::numeric_limits<size_t>::max() / width) {
+        throw std::invalid_argument("Fixed HDF5 dataset shape is too large for the datatype");
+    }
+    if (count != 0 && buffer == nullptr) {
+        throw std::invalid_argument("Missing HDF5 dataset data");
+    }
+    const auto [parent, child] = creation_parent(*this, path);
+    auto full_path = child_path(parent.name(), child);
+    const auto exists = H5Lexists(parent.id(), child.c_str(), H5P_DEFAULT);
+    if (exists < 0) {
+        throw std::runtime_error("Error checking HDF5 link");
+    }
+    if (exists > 0) {
+        throw std::runtime_error("HDF5 link already exists");
+    }
+    const H5DataspaceHandle space(shape.empty() ? H5Screate(H5S_SCALAR) :
+        H5Screate_simple(static_cast<int>(shape.size()), shape.data(), nullptr));
+    const auto properties = utf8_link_properties(child);
+
+    hid_t dataset;
+    H5E_BEGIN_TRY {
+        dataset = H5Dcreate_anon(parent.id(), datatype, space.get(), H5P_DEFAULT, H5P_DEFAULT);
+    } H5E_END_TRY;
+    if (dataset < 0) {
+        throw std::runtime_error("Error creating HDF5 dataset");
+    }
+    H5DatasetHandle created(dataset);
+
+    // Link only after the initial write succeeds, so failures leave no partial dataset.
+    if (count != 0) {
+        herr_t status;
+        H5E_BEGIN_TRY {
+            status = H5Dwrite(created.get(), datatype, H5S_ALL, H5S_ALL, H5P_DEFAULT, buffer);
+        } H5E_END_TRY;
+        if (status < 0) {
+            throw std::runtime_error("Error writing HDF5 dataset");
+        }
+    }
+    herr_t status;
+    H5E_BEGIN_TRY {
+        status = H5Olink(created.get(), parent.id(), child.c_str(),
+                         properties ? properties.get() : H5P_DEFAULT, H5P_DEFAULT);
+    } H5E_END_TRY;
+    if (status < 0) {
+        throw std::runtime_error("Error linking HDF5 dataset");
+    }
+    return H5Dataset(std::move(created), std::move(full_path));
 }
 
 std::string H5Group::identity() const {

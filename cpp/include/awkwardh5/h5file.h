@@ -21,6 +21,7 @@ public:
     H5File& operator=(H5File&&) noexcept = default;
 
     void open(const std::string& path, unsigned int flags = H5F_ACC_RDONLY);
+    void create(const std::string& path);
     void close();
     H5Group root() const;
 
@@ -30,6 +31,7 @@ public:
 
 private:
     H5FileHandle handle_;
+    bool writable_ = false;
 };
 
 } // namespace awkwardh5

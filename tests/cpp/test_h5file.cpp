@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <filesystem>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <variant>
@@ -12,6 +14,24 @@
 
 using awkwardh5::H5Dataset;
 using awkwardh5::H5File;
+
+namespace {
+
+struct TemporaryDirectory {
+    std::filesystem::path path = std::filesystem::temp_directory_path()
+        / ("awkwardh5-create-" + std::to_string(std::random_device{}()));
+
+    TemporaryDirectory() {
+        REQUIRE(std::filesystem::create_directory(path));
+    }
+
+    ~TemporaryDirectory() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+};
+
+} // namespace
 
 TEST_CASE("H5File_open") {
     std::string dir = test_data();
@@ -107,4 +127,51 @@ TEST_CASE("H5Dataset reads a strided file selection into compact memory") {
     values.fill(-1);
     dataset.read(H5T_NATIVE_INT32, values.data(), memory_space.get(), file_space.get());
     CHECK(values == std::array<std::int32_t, 10>{2, 5, 8, -1, -1, -1, -1, -1, -1, -1});
+}
+
+TEST_CASE("H5File creates and reopens fixed-size numeric datasets") {
+    const TemporaryDirectory directory;
+    const auto path = (directory.path / "new.h5").string();
+    const std::array<std::int16_t, 6> values{-3, 5, 7, 11, -13, 17};
+    const std::vector<hsize_t> shape{2, 3};
+    H5File file;
+
+    file.create(path);
+    {
+        const auto group = file.root().create_group("run");
+        const hsize_t large_extent = hsize_t{1} << 32;
+        CHECK_THROWS(group.create_dataset("invalid", H5T_NATIVE_INT16,
+                                          {large_extent, large_extent}, nullptr));
+        CHECK(group.keys().empty());
+        const auto dataset = group.create_dataset("samples", H5T_NATIVE_INT16, shape,
+                                                  values.data());
+        CHECK(group.name() == "/run");
+        CHECK(dataset.name() == "/run/samples");
+        CHECK(dataset.shape() == shape);
+        CHECK(dataset.maxshape() == shape);
+
+        file.close();
+        std::array<std::int16_t, 6> actual{};
+        dataset.read(H5T_NATIVE_INT16, actual.data());
+        CHECK(actual == values);
+    }
+
+    file.open(path, H5F_ACC_RDWR);
+    CHECK(file.root().create_group("additional").name() == "/additional");
+    file.close();
+
+    file.open(path);
+    {
+        const auto root = file.root();
+        CHECK(root.keys() == std::vector<std::string>{"additional", "run"});
+        const auto child = root.at("run/samples");
+        const auto& dataset = std::get<H5Dataset>(child);
+        std::array<std::int16_t, 6> actual{};
+        dataset.read(H5T_NATIVE_INT16, actual.data());
+        CHECK(actual == values);
+    }
+    file.close();
+
+    file.create(path);
+    CHECK(file.root().keys().empty());
 }

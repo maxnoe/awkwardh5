@@ -28,7 +28,7 @@ with File("example.h5") as file:
             print(node.shape, node.dtype)
 ```
 
-`File` opens the file read-only. `file.root` is its root group. Use `file["/path/to/data"]`
+`File` opens the file read-only by default. `file.root` is its root group. Use `file["/path/to/data"]`
 or a path relative to a group to open a child. A group's or dataset's `name` gives its
 absolute path. `keys()` lists the group's hard-linked groups and datasets in name order.
 `walk()` starts with the group itself and visits its children depth-first in the same
@@ -151,6 +151,31 @@ column, cast it explicitly with `ak.values_astype(dataset["mask"], bool)`.
 Reading an unsupported element type raises `NotImplementedError`. This includes
 enums and variable-length sequences of compound records.
 
+## Create a file, group, or dataset
+
+```python
+import numpy as np
+
+from awkwardh5 import File
+
+with File("run.h5", mode="w") as file:
+    events = file.create_group("events")
+    events.create_dataset("event_id", np.arange(10, dtype=np.uint64))
+
+with File("run.h5", mode="r+") as file:
+    file.create_dataset("/events/run_id", np.int32(42))
+```
+
+Mode `"w"` creates a file or truncates an existing one. Mode `"r+"` opens an
+existing file for updates. Creation methods accept paths relative to a group
+or absolute paths. Parent groups must already exist, and the destination name
+must be unused.
+
+`create_dataset(path, data)` infers the datatype and fixed shape from the
+array-like input. It supports signed and unsigned 8-, 16-, 32-, and 64-bit
+integers and 32- and 64-bit floats, including scalars and arrays with empty
+dimensions. NumPy inputs retain their byte order on disk.
+
 ## Development
 
 Building the extension requires C and C++17 compilers, CMake, Python development headers,
@@ -204,7 +229,7 @@ Implementation plan:
 
 - [ ] Add write support. See the [detailed implementation plan](AGENTS.md#write-support).
 
-  - [ ] Create files, groups, and fixed-size numeric datasets.
+  - [X] Create files, groups, and fixed-size numeric datasets.
   - [ ] Write attributes on files, groups, and datasets.
   - [ ] Create appendable tables and append batches, including concurrent writes to different datasets in the same file.
   - [ ] Buffer small appends per dataset and flush in chunk-aware batches.

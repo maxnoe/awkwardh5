@@ -7,6 +7,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <array>
 #include <string_view>
 
 namespace py = pybind11;
@@ -27,6 +28,50 @@ py::list decode_names(const std::vector<std::string>& names) {
         result.append(decode_string(name));
     }
     return result;
+}
+
+hid_t numeric_storage_type(const py::dtype& dtype) {
+    struct StorageType {
+        char kind;
+        py::ssize_t size;
+        hid_t little_endian;
+        hid_t big_endian;
+    };
+    static const std::array<StorageType, 10> types{{
+        {'i', 1, H5T_STD_I8LE, H5T_STD_I8BE},
+        {'i', 2, H5T_STD_I16LE, H5T_STD_I16BE},
+        {'i', 4, H5T_STD_I32LE, H5T_STD_I32BE},
+        {'i', 8, H5T_STD_I64LE, H5T_STD_I64BE},
+        {'u', 1, H5T_STD_U8LE, H5T_STD_U8BE},
+        {'u', 2, H5T_STD_U16LE, H5T_STD_U16BE},
+        {'u', 4, H5T_STD_U32LE, H5T_STD_U32BE},
+        {'u', 8, H5T_STD_U64LE, H5T_STD_U64BE},
+        {'f', 4, H5T_IEEE_F32LE, H5T_IEEE_F32BE},
+        {'f', 8, H5T_IEEE_F64LE, H5T_IEEE_F64BE},
+    }};
+    for (const auto& type : types) {
+        if (dtype.kind() == type.kind && dtype.itemsize() == type.size) {
+            const auto order = dtype.byteorder();
+            const bool big_endian = order == '>' ||
+                (order == '=' && H5Tget_order(H5T_NATIVE_UINT16) == H5T_ORDER_BE);
+            return big_endian ? type.big_endian : type.little_endian;
+        }
+    }
+    throw py::type_error("Dataset data must have an integer or floating-point dtype "
+                         "supported by awkwardh5");
+}
+
+H5Dataset create_dataset(const H5Group& group, const py::bytes& path, const py::array& data) {
+    const auto datatype = numeric_storage_type(data.dtype());
+    if ((data.flags() & py::array::c_style) == 0) {
+        throw py::value_error("Dataset data must be C-contiguous");
+    }
+    std::vector<hsize_t> shape;
+    shape.reserve(data.ndim());
+    for (py::ssize_t axis = 0; axis < data.ndim(); ++axis) {
+        shape.push_back(static_cast<hsize_t>(data.shape(axis)));
+    }
+    return group.create_dataset(static_cast<std::string>(path), datatype, shape, data.data());
 }
 
 py::object shape_tuple(const std::optional<std::vector<hsize_t>>& shape, bool unlimited = false) {
@@ -413,14 +458,25 @@ PYBIND11_MODULE(_native, module) {
           throw py::error_already_set();
       }
   });
+  group.def("create_group", [](const H5Group& object, const py::bytes& path) {
+      return object.create_group(static_cast<std::string>(path));
+  });
+  group.def("create_dataset", create_dataset);
   group.def("identity", [](const H5Group& object) { return py::bytes(object.identity()); });
 
   py::class_<H5File>(module, "_File")
-      .def(py::init([](const py::bytes& path) {
+      .def(py::init([](const py::bytes& path, const std::string& mode) {
           H5File file;
-          file.open(static_cast<std::string>(path));
+          const auto filename = static_cast<std::string>(path);
+          if (mode == "w") {
+              file.create(filename);
+          } else if (mode == "r" || mode == "r+") {
+              file.open(filename, mode == "r" ? H5F_ACC_RDONLY : H5F_ACC_RDWR);
+          } else {
+              throw py::value_error("File mode must be 'r', 'r+', or 'w'");
+          }
           return file;
-      }))
+      }), py::arg("path"), py::arg("mode") = "r")
       .def("close", &H5File::close)
       .def("__bool__", [](const H5File& file) { return static_cast<bool>(file); })
       .def_property_readonly("root", &H5File::root);

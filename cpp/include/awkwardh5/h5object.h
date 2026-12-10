@@ -100,13 +100,20 @@ class H5Group : public H5Object<H5GroupHandle, H5Gget_create_plist> {
 public:
     std::vector<std::string> keys() const;
     std::variant<H5Group, H5Dataset> at(const std::string& path) const;
+    H5Group create_group(const std::string& path) const;
+    // The buffer holds the full dataset, in row-major order and in the given datatype.
+    H5Dataset create_dataset(const std::string& path, hid_t datatype,
+                             const std::vector<hsize_t>& shape, const void* buffer) const;
     std::string identity() const;
     H5G_storage_type_t storage_type() const;
     hsize_t nlinks() const;
     bool tracks_link_creation_order() const;
 
 private:
-    using H5Object::H5Object;
+    H5Group(H5GroupHandle handle, std::string name, bool writable)
+        : H5Object(std::move(handle), std::move(name)), writable_(writable) {}
+
+    bool writable_;
     friend class H5File;
 };
 

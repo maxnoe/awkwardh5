@@ -3,7 +3,8 @@ import os
 from collections.abc import KeysView, Mapping, Sequence, ValuesView
 from math import prod
 
-from numpy import bool_
+from numpy import asarray, bool_
+from numpy.ma import is_masked
 
 from . import _native
 from ._native import Datatype as Datatype
@@ -153,6 +154,12 @@ def _encode_fields(fields):
     if len(set(encoded)) != len(encoded):
         raise ValueError("field names must be unique")
     return encoded
+
+
+def _has_masked_values(data):
+    if isinstance(data, (list, tuple)):
+        return any(_has_masked_values(value) for value in data)
+    return is_masked(data)
 
 
 class Dataset(_Object):
@@ -312,6 +319,25 @@ class Group(_Object):
             return Group(node)
         return Dataset(node)
 
+    def create_group(self, path):
+        """Create a group at a path whose parent group already exists."""
+        encoded = str.encode(path, "utf-8", "surrogateescape")
+        try:
+            return Group(self._node.create_group(encoded))
+        except RuntimeError as error:
+            raise OSError(f"{error}: {path!r}") from error
+
+    def create_dataset(self, path, data):
+        """Create a fixed-size dataset from integer or floating-point data."""
+        encoded = str.encode(path, "utf-8", "surrogateescape")
+        if _has_masked_values(data):
+            raise TypeError("Dataset data must not contain masked values")
+        values = asarray(data, order="C")
+        try:
+            return Dataset(self._node.create_dataset(encoded, values))
+        except RuntimeError as error:
+            raise OSError(f"{error}: {path!r}") from error
+
     def walk(self):
         """Yield this group and its descendants in depth-first order."""
         active = set()
@@ -333,18 +359,21 @@ class Group(_Object):
 
 
 class File:
-    """An HDF5 file opened for read-only exploration."""
+    """An HDF5 file opened for reading, updating, or creation."""
 
-    def __init__(self, path):
+    def __init__(self, path, mode="r"):
+        if not isinstance(mode, str):
+            raise ValueError("File mode must be 'r', 'r+', or 'w'")
         path = os.fspath(path)
         try:
-            self._file = _native._File(os.fsencode(path))
+            self._file = _native._File(os.fsencode(path), mode)
         except RuntimeError as error:
             raise OSError(f"{error}: {path!r}") from error
         self._path = os.fsdecode(path)
+        self._mode = mode
 
     def __repr__(self):
-        return f"<{type(self).__name__} path={self._path!r} mode='r'>"
+        return f"<{type(self).__name__} path={self._path!r} mode={self._mode!r}>"
 
     def __enter__(self):
         if not self._file:
@@ -374,6 +403,14 @@ class File:
 
     def __getitem__(self, path):
         return self.root[path]
+
+    def create_group(self, path):
+        """Create a group using a path relative to the root group."""
+        return self.root.create_group(path)
+
+    def create_dataset(self, path, data):
+        """Create a fixed-size dataset using a path relative to the root group."""
+        return self.root.create_dataset(path, data)
 
     def walk(self):
         """Yield the root group and its descendants in depth-first order."""
