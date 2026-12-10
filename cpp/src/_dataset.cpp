@@ -298,14 +298,7 @@ ElementType element_type(H5DatatypeHandle type) {
         return compound_type(type.get(), std::nullopt);
     }
     if (kind == H5T_ARRAY) {
-        const auto rank = H5Tget_array_ndims(type.get());
-        if (rank < 0) {
-            throw std::runtime_error("Error reading HDF5 array datatype rank");
-        }
-        std::vector<hsize_t> shape(rank);
-        if (H5Tget_array_dims2(type.get(), shape.data()) < 0) {
-            throw std::runtime_error("Error reading HDF5 array datatype dimensions");
-        }
+        const auto shape = detail::array_shape(type.get());
         auto base = element_type(H5DatatypeHandle(H5Tget_super(type.get())));
         for (const auto extent : shape) {
             if (extent > max_buffer_size) {
@@ -317,7 +310,8 @@ ElementType element_type(H5DatatypeHandle type) {
         checked_product(base.elements_per_value, base.element_width);
         // Keep the nesting of the HDF5 memory type for conversion, even though
         // the Awkward layout uses one regular axis for each dimension.
-        base.owned_type = H5DatatypeHandle(H5Tarray_create2(base.id(), rank, shape.data()));
+        base.owned_type = H5DatatypeHandle(
+            H5Tarray_create2(base.id(), static_cast<unsigned>(shape.size()), shape.data()));
         base.shape.insert(base.shape.begin(), shape.begin(), shape.end());
         return base;
     }

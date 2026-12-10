@@ -137,12 +137,16 @@ std::optional<std::vector<hsize_t>> H5Type::get_shape() const {
     if (get_class() != H5T_ARRAY) {
         return std::nullopt;
     }
-    const auto rank = H5Tget_array_ndims(handle_.get());
+    return detail::array_shape(handle_.get());
+}
+
+std::vector<hsize_t> detail::array_shape(hid_t type) {
+    const auto rank = H5Tget_array_ndims(type);
     if (rank < 0) {
         throw std::runtime_error("Error reading HDF5 array datatype rank");
     }
     std::vector<hsize_t> dimensions(rank);
-    if (H5Tget_array_dims2(handle_.get(), dimensions.data()) < 0) {
+    if (H5Tget_array_dims2(type, dimensions.data()) < 0) {
         throw std::runtime_error("Error reading HDF5 array datatype dimensions");
     }
     return dimensions;

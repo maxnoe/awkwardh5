@@ -12,6 +12,12 @@ namespace awkwardh5 {
 
 bool is_hdf5_data_type_id(hid_t id);
 
+namespace detail {
+
+std::vector<hsize_t> array_shape(hid_t type);
+
+} // namespace detail
+
 struct H5TypeField;
 
 class H5Type {
