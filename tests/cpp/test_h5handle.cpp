@@ -58,3 +58,32 @@ TEST_CASE("H5Handle constructor does not close handle on type mismatch") {
     CHECK(H5Iis_valid(dataspace) > 0);
     CHECK(H5Sclose(dataspace) >= 0);
 }
+
+TEST_CASE("H5Handle reset preserves ownership for the same ID and rejects a wrong type") {
+    const auto id = H5Screate(H5S_SCALAR);
+    REQUIRE(id >= 0);
+    awkwardh5::H5DataspaceHandle handle(id);
+
+    SECTION("reset to the owned ID") {
+        CHECK_NOTHROW(handle.reset(id));
+        CHECK(handle.get() == id);
+        CHECK(H5Iis_valid(id) > 0);
+        if (H5Iis_valid(id) == 0) {
+            handle.release();
+        }
+    }
+
+    SECTION("reset to an ID of the wrong type") {
+        const auto plist = H5Pcreate(H5P_FILE_ACCESS);
+        REQUIRE(plist >= 0);
+        awkwardh5::H5PropertyListHandle other(plist);
+
+        CHECK_THROWS_AS(handle.reset(plist), std::runtime_error);
+        CHECK(handle.get() == id);
+        CHECK(H5Iis_valid(id) > 0);
+        CHECK(H5Iis_valid(plist) > 0);
+        if (handle.get() == plist) {
+            handle.release();
+        }
+    }
+}

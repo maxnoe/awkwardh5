@@ -17,7 +17,9 @@ void H5File::open(const std::string& path, unsigned int flags) {
     if (file < 0) {
         throw std::runtime_error("Error opening file");
     }
-    handle_.reset(file);
+    H5FileHandle opened(file);
+    handle_.close();
+    handle_ = std::move(opened);
 }
 
 void H5File::close() {

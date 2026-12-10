@@ -14,14 +14,7 @@ public:
     H5Handle() = default;
 
     explicit H5Handle(hid_t id) {
-        if (id < 0) {
-            throw std::runtime_error("invalid HDF5 handle");
-        }
-
-        if (H5Iget_type(id) != ExpectedType) {
-            throw std::runtime_error("HDF5 handle has unexpected object type");
-        }
-
+        validate(id);
         id_ = id;
     }
 
@@ -37,7 +30,7 @@ public:
     H5Handle& operator=(H5Handle&& other) noexcept {
         if (this != &other) {
             close_noexcept();
-            reset(other.release());
+            id_ = other.release();
         }
         return *this;
     }
@@ -55,7 +48,13 @@ public:
     }
 
     void reset(hid_t new_id = H5I_INVALID_HID) {
-        close_noexcept();
+        if (new_id == id_) {
+            return;
+        }
+        if (new_id != H5I_INVALID_HID) {
+            validate(new_id);
+        }
+        close();
         id_ = new_id;
     }
 
@@ -78,6 +77,15 @@ public:
     }
 
 private:
+    static void validate(hid_t id) {
+        if (id < 0) {
+            throw std::runtime_error("invalid HDF5 handle");
+        }
+        if (H5Iget_type(id) != ExpectedType) {
+            throw std::runtime_error("HDF5 handle has unexpected object type");
+        }
+    }
+
     void close_noexcept() noexcept {
         if (id_ >= 0) {
             CloseFn(id_);
